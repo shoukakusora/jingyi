@@ -1,0 +1,21 @@
+# Build / release artifacts
+dist/
+*.zip
+
+# Local verification & scratch files
+.verify/
+*.log
+
+# WorkBuddy local notes
+.workbuddy/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Dependencies and local secrets
+node_modules/
+.env
+.env.*

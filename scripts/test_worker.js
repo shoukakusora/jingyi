@@ -1,0 +1,270 @@
+// 鲸译 · Service Worker 逻辑自测（Node vm + 模拟 chrome / fetch，不访问真实网络）
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const root = path.resolve(__dirname, '..');
+const store = {};
+
+function resp(body, status, contentType) {
+  status = status || 200;
+  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  const buf = Buffer.from(text, 'utf8');
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: 'Mock',
+    async text() { return text; },
+    async arrayBuffer() { return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength); },
+    headers: { get(k) { return String(k).toLowerCase() === 'content-type' ? (contentType || 'application/json') : null; } }
+  };
+}
+
+let fetchImpl = async () => { throw new Error('fetch mock not set'); };
+const fetchCalls = [];
+function setFetch(fn) { fetchCalls.length = 0; fetchImpl = async (url, init) => { fetchCalls.push({ url, init, body: init && init.body ? JSON.parse(init.body) : null }); return fn(url, init); }; }
+
+const ev = () => ({ listeners: [], addListener(f) { this.listeners.push(f); } });
+const chrome = {
+  storage: {
+    local: {
+      async get(k) { if (typeof k === 'string') return { [k]: store[k] }; return Object.assign({}, store); },
+      async set(o) { Object.assign(store, o); }
+    }
+  },
+  runtime: { onInstalled: ev(), onStartup: ev(), onMessage: ev(), lastError: null, getURL: (p) => 'chrome-extension://test/' + p, openOptionsPage: async () => {} },
+  contextMenus: { onClicked: ev(), removeAll(cb) { if (cb) cb(); }, create(o, cb) { if (cb) cb(); } },
+  commands: { onCommand: ev() },
+  downloads: { calls: [], async download(o) { this.calls.push(o); return 42; } },
+  scripting: {
+    async executeScript(o) {
+      try { return [{ result: o.func() }]; } catch (e) { return [{ result: { error: String(e) } }]; }
+    }
+  },
+  tabs: { async query() { return [{ id: 1 }]; }, async create(o) { return { id: 2, url: o.url }; }, async sendMessage() { return {}; } }
+};
+
+const sandbox = {
+  console, URL, AbortController, setTimeout, clearTimeout, TextEncoder, TextDecoder, btoa, atob,
+  chrome,
+  fetch: (url, init) => fetchImpl(url, init),
+  document: { getElementById: () => null, title: 'Mock Video - YouTube' },
+  ytInitialPlayerResponse: {
+    videoDetails: { title: 'Mock Video', videoId: 'vid123' },
+    captions: { playerCaptionsTracklistRenderer: { captionTracks: [
+      { name: { simpleText: 'English' }, languageCode: 'en', kind: '', baseUrl: 'https://www.youtube.com/api/timedtext?v=vid123&lang=en' },
+      { name: { runs: [{ text: 'English (auto-generated)' }] }, languageCode: 'en', kind: 'asr', baseUrl: 'https://www.youtube.com/api/timedtext?v=vid123&lang=en&kind=asr' }
+    ] } }
+  }
+};
+sandbox.self = sandbox;
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+sandbox.importScripts = function (p) {
+  const fp = path.resolve(root, 'src/background', p);
+  vm.runInContext(fs.readFileSync(fp, 'utf8'), sandbox, { filename: fp });
+};
+vm.runInContext(fs.readFileSync(path.join(root, 'src/background/service-worker.js'), 'utf8'), sandbox, { filename: 'service-worker.js' });
+
+async function onInstalled() {
+  for (const fn of chrome.runtime.onInstalled.listeners) await fn({ reason: 'update' });
+}
+function send(msg, sender) {
+  return new Promise((resolve) => {
+    let done = false;
+    const ret = chrome.runtime.onMessage.listeners[0](msg, sender || { tab: { id: 1 } }, (r) => { done = true; resolve(r); });
+    if (!ret && !done) resolve(undefined);
+  });
+}
+
+/* ---------- 断言 ---------- */
+let pass = 0, fail = 0;
+function ok(cond, name, extra) {
+  if (cond) { pass++; console.log('  ✓ ' + name); }
+  else { fail++; console.log('  ✗ ' + name + (extra !== undefined ? ' → ' + JSON.stringify(extra) : '')); }
+}
+function eq(a, b, name) { ok(a === b, name, a === b ? undefined : { got: a, want: b }); }
+
+(async () => {
+  await onInstalled();
+  ok(!!store.settings, 'onInstalled 写入默认 settings');
+  eq(store.settings.model, 'deepseek-flash', '默认模型为 deepseek-flash');
+  eq(store.settings.apiBase, 'https://api.deepseek.com', '默认 Base URL');
+
+  console.log('\n[1] HY_TEST：请求格式');
+  store.settings.apiKey = 'sk-test';
+  setFetch(async () => resp({ choices: [{ message: { content: '正常' } }] }));
+  let r = await send({ type: 'HY_TEST' });
+  ok(r.ok && r.reply === '正常', '测试连接返回回复', r);
+  eq(fetchCalls[0].url, 'https://api.deepseek.com/v1/chat/completions', '端点自动补全 /v1/chat/completions');
+  eq(fetchCalls[0].init.headers.Authorization, 'Bearer sk-test', 'Authorization 头正确');
+  eq(fetchCalls[0].body.model, 'deepseek-flash', '请求体 model = deepseek-flash');
+  eq(JSON.stringify(fetchCalls[0].body.thinking), '{"type":"disabled"}', '默认关闭思考模式 thinking.type=disabled');
+  ok(!('response_format' in fetchCalls[0].body), '未发送 response_format（降低网关兼容风险）');
+
+  console.log('\n[2] HY_TRANSLATE：批量、去重、缓存、空文本');
+  let serverCalls = 0;
+  setFetch(async (url, init) => {
+    serverCalls++;
+    const items = JSON.parse(init.body).messages[1].content ? JSON.parse(JSON.parse(init.body).messages[1].content).items : [];
+    return resp({ choices: [{ message: { content: JSON.stringify({ items: items.map((it) => ({ i: it.i, t: '【译】' + it.t })) }) } }] });
+  });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Hello world', '', '  ', 'Hello world', 'Good morning'], scene: 'webpage', to: 'zh-CN' });
+  ok(r.ok, '翻译返回 ok', r);
+  eq(r.results.length, 5, '结果数量与输入一致');
+  eq(r.results[0], '【译】Hello world', '第 1 条译文');
+  eq(r.results[1], '', '空字符串原样返回');
+  eq(r.results[2], '  ', '纯空白原样返回');
+  eq(r.results[3], '【译】Hello world', '重复文本复用同一译文');
+  eq(r.results[4], '【译】Good morning', '第 5 条译文');
+  eq(serverCalls, 1, '重复与空文本只触发 1 次 API 请求');
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Hello world'], scene: 'webpage', to: 'zh-CN' });
+  eq(serverCalls, 1, '相同场景+语言命中缓存，不再请求');
+  eq(r.results[0], '【译】Hello world', '缓存结果正确');
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Hello world'], scene: 'subtitle', to: 'zh-CN' });
+  eq(serverCalls, 2, '不同场景（subtitle）不共用缓存键');
+  ok(r.ok, '字幕场景翻译成功');
+
+  console.log('\n[3] 缺失条目自动单条重试');
+  let n = 0;
+  setFetch(async (url, init) => {
+    n++;
+    const items = JSON.parse(JSON.parse(init.body).messages[1].content).items;
+    if (items.length === 2) {
+      // 第一次故意漏掉第 2 条
+      return resp({ choices: [{ message: { content: JSON.stringify({ items: [{ i: items[0].i, t: '甲译' }] }) } }] });
+    }
+    return resp({ choices: [{ message: { content: JSON.stringify({ items: [{ i: 0, t: '乙译' }] }) } }] });
+  });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Alpha one', 'Beta two'], scene: 'retry-missing', to: 'zh-CN' });
+  ok(r.ok && r.results[0] === '甲译' && r.results[1] === '乙译', '漏掉的条目被单独重试补齐', r);
+  eq(n, 2, '共 2 次请求（批量 + 单条重试）');
+
+  console.log('\n[4] 模型输出非 JSON 时降级重试');
+  setFetch(async (url, init) => {
+    const items = JSON.parse(JSON.parse(init.body).messages[1].content).items;
+    if (items.length > 1) return resp({ choices: [{ message: { content: '抱歉，我无法输出 JSON' } }] });
+    return resp({ choices: [{ message: { content: JSON.stringify({ items: [{ i: 0, t: '单条译:' + items[0].t }] }) } }] });
+  });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['One one', 'Two two', 'Three three'], scene: 'bad-output', to: 'zh-CN' });
+  ok(r.ok && r.results.join('|') === '单条译:One one|单条译:Two two|单条译:Three three', '批量解析失败后二分降级为单条翻译', r);
+
+  console.log('\n[5] 错误映射与重试');
+  setFetch(async () => resp({ error: { message: 'Authentication Fails' } }, 401));
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Hi there'], scene: 'err401', to: 'zh-CN' });
+  ok(!r.ok && r.code === 'AUTH' && /401/.test(r.error), '401 映射为 AUTH 且不重试', r);
+  eq(fetchCalls.length, 1, '401 只请求 1 次');
+
+  let attempts = 0;
+  setFetch(async () => { attempts++; if (attempts === 1) return resp({ error: { message: 'rate limited' } }, 429); return resp({ choices: [{ message: { content: 'ok' } }] }); });
+  r = await send({ type: 'HY_TEST' });
+  ok(r.ok && attempts === 2, '429 自动重试后成功', { r, attempts });
+
+  let bodies = [];
+  setFetch(async (url, init) => {
+    bodies.push(JSON.parse(init.body));
+    if (bodies.length === 1) return resp({ error: { message: 'Unknown parameter: thinking' } }, 400);
+    return resp({ choices: [{ message: { content: '正常' } }] });
+  });
+  r = await send({ type: 'HY_TEST' });
+  ok(r.ok && bodies.length === 2 && 'thinking' in bodies[0] && !('thinking' in bodies[1]), '400 不认识 thinking 字段时自动去掉并重试', { r, bodies });
+
+  store.settings.compatMode = true;
+  setFetch(async () => resp({ choices: [{ message: { content: '正常' } }] }));
+  r = await send({ type: 'HY_TEST' });
+  ok(r.ok && !('thinking' in fetchCalls[0].body), '兼容模式下不发送 thinking 字段');
+  store.settings.compatMode = false;
+
+  console.log('\n[6] HY_VISION：图片/漫画识别翻译');
+  setFetch(async (url, init) => {
+    const body = JSON.parse(init.body);
+    const user = body.messages[1].content;
+    ok(Array.isArray(user) && user[1].type === 'image_url' && /^data:image\/png;base64,/.test(user[1].image_url.url), '视觉请求包含 image_url(data URL)');
+    ok(/对话气泡/.test(user[0].text), '漫画模式提示词包含气泡/旁白要求');
+    return resp({ choices: [{ message: { content: JSON.stringify({ blocks: [
+      { box: [0.1, 0.2, 0.5, 0.4], original: 'こんにちは', translation: '你好', kind: 'dialogue' },
+      { bbox: [600, 100, 900, 300], text: 'WOW!', translation: '哇！', type: 'sfx' },
+      { box: [10, 10, 12, 12] }
+    ] }) } }] });
+  });
+  r = await send({ type: 'HY_VISION', image: 'data:image/png;base64,AAAA', mode: 'manga', to: 'zh-CN', from: 'auto' });
+  ok(r.ok && r.blocks.length === 2, '解析出 2 个有效区块（丢弃无文本块）', r);
+  eq(JSON.stringify(r.blocks[0].box), '[100,200,500,400]', '0-1 归一化坐标换算为 0-1000');
+  eq(r.blocks[0].translation, '你好', 'translation 字段映射');
+  eq(JSON.stringify(r.blocks[1].box), '[600,100,900,300]', '0-1000 坐标保持并支持 bbox 字段');
+  eq(r.blocks[1].kind, 'sfx', 'kind 字段映射');
+  eq(r.blocks[1].original, 'WOW!', 'text → original 映射');
+
+  store.settings.visionModel = 'deepseek-flash-vision';
+  setFetch(async (url, init) => { const b = JSON.parse(init.body); eq(b.model, 'deepseek-flash-vision', '视觉模型可单独配置'); return resp({ choices: [{ message: { content: '{"blocks":[]}' } }] }); });
+  r = await send({ type: 'HY_VISION', imageUrl: 'data:image/jpeg;base64,BBBB', mode: 'image' });
+  ok(r.ok && r.blocks.length === 0, 'image 模式空结果正常返回');
+  store.settings.visionModel = '';
+
+  console.log('\n[7] 图片 URL 抓取');
+  setFetch(async () => resp('PNGDATA', 200, 'image/png'));
+  r = await send({ type: 'HY_IMAGE_FETCH', url: 'https://example.com/a.png' });
+  ok(r.ok && r.dataUrl.indexOf('data:image/png;base64,') === 0, '抓取 URL 图片转 dataURL', r);
+
+  console.log('\n[8] YouTube 字幕轨道与字幕解析');
+  r = await send({ type: 'HY_YT_TRACKS' });
+  ok(r.ok && r.title === 'Mock Video' && r.tracks.length === 2, '主世界读取 ytInitialPlayerResponse 成功', r);
+  eq(r.tracks[1].name, 'English (auto-generated)', 'runs 形式字幕名解析');
+  eq(r.tracks[1].kind, 'asr', '自动字幕 kind=asr');
+
+  setFetch(async (url) => resp({ events: [
+    { tStartMs: 0, dDurationMs: 2000, segs: [{ utf8: 'Hello' }, { utf8: ' world\n' }] },
+    { tStartMs: 2000, dDurationMs: 1500, segs: [{ utf8: 'Hello world' }] },
+    { tStartMs: 4000, dDurationMs: 0, segs: [{ utf8: 'Bye' }] },
+    { tStartMs: 4500, dDurationMs: 1000, segs: [{ utf8: '   ' }] }
+  ] }));
+  r = await send({ type: 'HY_YT_FETCH', baseUrl: 'https://www.youtube.com/api/timedtext?v=vid123&lang=en' });
+  ok(r.ok, 'json3 字幕获取成功', r);
+  eq(fetchCalls[0].url.indexOf('fmt=json3') > 0, true, '请求自动附加 fmt=json3');
+  eq(r.cues.length, 2, '连续重复字幕合并后 2 条，空字幕丢弃');
+  eq(r.cues[0].text, 'Hello world', '字幕文本拼接与空白规整');
+  ok(r.cues[0].dur >= 3500, '重复行延长首条持续时间', r.cues[0]);
+  ok(r.cues[1].dur >= 300, '缺失 dur 使用默认/最小值', r.cues[1]);
+
+  setFetch(async () => resp('<transcript><text start="1.5" dur="2.0">Hello &amp; hi</text><text start="4" dur="1.5">Bye</text></transcript>', 200, 'text/xml'));
+  r = await send({ type: 'HY_YT_FETCH', baseUrl: 'https://www.youtube.com/api/timedtext?v=vid123' });
+  ok(r.ok && r.cues.length === 2 && r.cues[0].start === 1500 && r.cues[0].text === 'Hello & hi', 'XML 字幕回退解析', r);
+
+  r = await send({ type: 'HY_YT_FETCH', baseUrl: 'https://evil.example.com/timedtext' });
+  ok(!r.ok && /不受信任/.test(r.error), '拒绝非 YouTube/Google 域名的字幕地址', r);
+
+  console.log('\n[9] 下载：UTF-8 data URL 与文件名清理');
+  chrome.downloads.calls.length = 0;
+  r = await send({ type: 'HY_DOWNLOAD', filename: 'a/b:c*?"<>|.srt', text: '\uFEFF1\n你好，世界\n', mime: 'application/x-subrip' });
+  ok(r.ok && r.id === 42, '下载调用成功', r);
+  const dl = chrome.downloads.calls[0];
+  ok(dl.filename === 'a_b_c______.srt', '文件名非法字符被替换', dl.filename);
+  const decoded = Buffer.from(dl.url.split('base64,')[1], 'base64').toString('utf8');
+  eq(decoded, '\uFEFF1\n你好，世界\n', 'data URL 正确编码 UTF-8 中文与 BOM');
+  ok(dl.url.indexOf('data:application/x-subrip;charset=utf-8;base64,') === 0, 'MIME 正确');
+
+  console.log('\n[10] 未配置 / 无 Key 错误');
+  const savedKey = store.settings.apiKey;
+  store.settings.apiKey = '';
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Hello'], scene: 'nokey' });
+  ok(!r.ok && r.code === 'NO_API_KEY' && /API Key/.test(r.error), '未配置 Key 返回 NO_API_KEY', r);
+  store.settings.apiKey = savedKey;
+
+  console.log('\n[11] 端点规范化');
+  store.settings.apiBase = 'https://gateway.example.com/v1/';
+  setFetch(async () => resp({ choices: [{ message: { content: '正常' } }] }));
+  await send({ type: 'HY_TEST' });
+  eq(fetchCalls[0].url, 'https://gateway.example.com/v1/chat/completions', '/v1 结尾补 /chat/completions');
+  store.settings.apiBase = 'https://gateway.example.com/openai/v1/chat/completions';
+  await send({ type: 'HY_TEST' });
+  eq(fetchCalls[fetchCalls.length - 1].url, 'https://gateway.example.com/openai/v1/chat/completions', '完整端点保持原样');
+  store.settings.apiBase = 'https://api.deepseek.com';
+
+  console.log('\n[12] HY_OPEN 打开工作台页面');
+  r = await send({ type: 'HY_OPEN', page: 'pdf', url: 'https://example.com/a.pdf' });
+  ok(r.ok && r.tabId === 2, '打开 PDF 工作台标签页', r);
+
+  console.log(`\n===== 结果：通过 ${pass} 项，失败 ${fail} 项 =====`);
+  process.exit(fail ? 1 : 0);
+})().catch((e) => { console.error('测试脚本异常', e); process.exit(1); });

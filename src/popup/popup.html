@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鲸译</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header class="hd">
+  <div class="brand">
+    <div class="logo">鲸</div>
+    <div class="brand-txt">
+      <div class="name">鲸译</div>
+      <div class="sub">DeepSeek V4.1 全能翻译</div>
+    </div>
+  </div>
+  <button id="btnOptions" class="icon-btn" title="设置" aria-label="设置">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+  </button>
+</header>
+
+<div id="keyWarn" class="warn hidden">
+  <span>尚未配置 API Key，翻译功能暂不可用。</span>
+  <button id="btnGoOptions" class="link-btn">去设置 →</button>
+</div>
+
+<section class="status">
+  <div class="row"><span class="k">模型</span><span class="v" id="sModel">—</span></div>
+  <div class="row"><span class="k">目标语言</span><span class="v" id="sLang">—</span></div>
+</section>
+
+<section class="actions">
+  <button id="btnPage" class="act act-main">
+    <span class="act-ico ico-main">文</span>
+    <span class="act-txt">
+      <span class="act-t" id="pageTitle">翻译当前页面</span>
+      <span class="act-d" id="pageHint">双语对照 · 划词即可翻译</span>
+    </span>
+    <span class="act-arrow">→</span>
+  </button>
+
+  <div class="grid2">
+    <button id="btnPdf" class="act">
+      <span class="act-ico ico-pdf">PDF</span>
+      <span class="act-t">PDF 翻译</span>
+      <span class="act-d" id="pdfHint">打开 PDF 工作台</span>
+    </button>
+    <button id="btnImage" class="act">
+      <span class="act-ico ico-img">图</span>
+      <span class="act-t">图片 / 漫画翻译</span>
+      <span class="act-d">上传 · 粘贴 · 导出译文图</span>
+    </button>
+    <button id="btnYt" class="act">
+      <span class="act-ico ico-yt">YT</span>
+      <span class="act-t">双语字幕面板</span>
+      <span class="act-d" id="ytHint">仅 YouTube 视频页可用</span>
+    </button>
+    <button id="btnMail" class="act">
+      <span class="act-ico ico-mail">邮</span>
+      <span class="act-t">翻译本页邮件</span>
+      <span class="act-d" id="mailHint">Gmail / Outlook / QQ / 网易</span>
+    </button>
+  </div>
+</section>
+
+<section class="quick">
+  <div class="quick-head">
+    <span>快速翻译</span>
+    <span class="quick-tip">Ctrl + Enter</span>
+  </div>
+  <textarea id="qInput" rows="3" placeholder="粘贴或输入文字，立即翻译…"></textarea>
+  <div class="quick-foot">
+    <span class="meta" id="qMeta"></span>
+    <button id="btnQuick" class="btn primary">翻译</button>
+  </div>
+  <div id="qResult" class="q-result hidden">
+    <div id="qResultText" class="q-result-text"></div>
+    <div class="q-result-foot"><button id="btnCopy" class="btn small">复制译文</button></div>
+  </div>
+</section>
+
+<footer class="ft">
+  <span id="ver">v1.0.0</span>
+  <span>API Key 仅保存在本机</span>
+</footer>
+
+<div id="toast" class="toast"></div>
+
+<script src="../shared/defaults.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

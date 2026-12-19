@@ -1,0 +1,767 @@
+/* 鲸译 · Service Worker：DeepSeek V4.1 (deepseek-flash / V4.1-Flash-1214) API 客户端与消息路由 */
+importScripts('../shared/defaults.js');
+
+const DEFAULTS = self.HY_DEFAULTS;
+const langName = self.HY_LANG_NAME;
+
+/* ============================ 基础工具 ============================ */
+
+class AppError extends Error {
+  constructor(code, message, status) {
+    super(message);
+    this.name = 'AppError';
+    this.code = code;
+    this.status = status || 0;
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const clamp = (min, max, v) => Math.min(max, Math.max(min, v));
+
+async function getSettings() {
+  const { settings } = await chrome.storage.local.get('settings');
+  return Object.assign({}, DEFAULTS, settings || {});
+}
+
+function userMessage(err) {
+  if (err instanceof AppError) return err.message;
+  return '内部错误：' + ((err && err.message) || String(err));
+}
+
+/* ============================ 生命周期 & 菜单 ============================ */
+
+chrome.runtime.onInstalled.addListener(async (details) => {
+  const { settings } = await chrome.storage.local.get('settings');
+  if (!settings) await chrome.storage.local.set({ settings: Object.assign({}, DEFAULTS) });
+  setupMenus();
+  if (details.reason === 'install') chrome.runtime.openOptionsPage();
+});
+
+chrome.runtime.onStartup.addListener(() => { setupMenus(); });
+
+const MAIL_PATTERNS = [
+  '*://mail.google.com/*', '*://outlook.live.com/*', '*://outlook.office.com/*',
+  '*://outlook.office365.com/*', '*://mail.qq.com/*', '*://exmail.qq.com/*',
+  '*://mail.163.com/*', '*://mail.126.com/*'
+];
+
+function setupMenus() {
+  chrome.contextMenus.removeAll(() => {
+    const make = (o) => chrome.contextMenus.create(o, () => void chrome.runtime.lastError);
+    make({ id: 'hy-selection', title: '鲸译：翻译选中文本', contexts: ['selection'] });
+    make({ id: 'hy-page', title: '鲸译：翻译此页面（双语对照）', contexts: ['page'] });
+    make({ id: 'hy-restore', title: '鲸译：恢复原页面', contexts: ['page'] });
+    make({ id: 'hy-image', title: '鲸译：翻译此图片（覆盖显示）', contexts: ['image'] });
+    make({ id: 'hy-image-studio', title: '鲸译：在图片工作台打开并翻译', contexts: ['image'] });
+    make({ id: 'hy-mail', title: '鲸译：翻译本页邮件', contexts: ['page'], documentUrlPatterns: MAIL_PATTERNS });
+  });
+}
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (!tab || tab.id == null) return;
+  const send = (msg, opts) => chrome.tabs.sendMessage(tab.id, msg, opts || {}).catch(() => {});
+  switch (info.menuItemId) {
+    case 'hy-selection':
+      send({ type: 'HY_CMD', cmd: 'translate-selection' }, { frameId: info.frameId || 0 });
+      break;
+    case 'hy-page':
+      send({ type: 'HY_CMD', cmd: 'translate-page' });
+      break;
+    case 'hy-restore':
+      send({ type: 'HY_CMD', cmd: 'restore-page' });
+      break;
+    case 'hy-image':
+      send({ type: 'HY_CMD', cmd: 'translate-image', srcUrl: info.srcUrl }, { frameId: info.frameId || 0 });
+      break;
+    case 'hy-image-studio':
+      openTab('image', info.srcUrl);
+      break;
+    case 'hy-mail':
+      send({ type: 'HY_CMD', cmd: 'translate-mail' });
+      break;
+  }
+});
+
+chrome.commands.onCommand.addListener(async (cmd) => {
+  if (cmd !== 'toggle-page') return;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab && tab.id != null) chrome.tabs.sendMessage(tab.id, { type: 'HY_CMD', cmd: 'toggle-page' }).catch(() => {});
+});
+
+const PAGE_MAP = {
+  pdf: 'src/pages/pdf.html',
+  image: 'src/pages/image.html',
+  options: 'src/options/options.html'
+};
+
+async function openTab(page, url) {
+  let target = chrome.runtime.getURL(PAGE_MAP[page] || PAGE_MAP.options);
+  if (url) target += '?url=' + encodeURIComponent(url);
+  return chrome.tabs.create({ url: target });
+}
+
+/* ============================ 设置与端点 ============================ */
+
+function normalizeEndpoint(base) {
+  let b = String(base || '').trim().replace(/\/+$/, '');
+  if (/\/chat\/completions$/i.test(b)) return b;
+  if (/\/v\d+(beta\d*)?$/i.test(b)) return b + '/chat/completions';
+  return b + '/v1/chat/completions';
+}
+
+function mapHttpError(status, detail) {
+  const d = detail ? '：' + String(detail).replace(/\s+/g, ' ').slice(0, 180) : '';
+  switch (status) {
+    case 400: return new AppError('BAD_REQUEST', '请求参数有误（400）' + d, 400);
+    case 401: return new AppError('AUTH', 'API Key 无效或已失效（401），请在设置中检查' + d, 401);
+    case 402: return new AppError('BALANCE', '账户余额不足（402），请充值后重试。', 402);
+    case 403: return new AppError('FORBIDDEN', '无权访问该模型或接口（403）' + d, 403);
+    case 404: return new AppError('NOT_FOUND', '接口或模型不存在（404），请检查 Base URL 与模型名称' + d, 404);
+    case 422: return new AppError('BAD_REQUEST', '请求无法处理（422）' + d, 422);
+    case 429: return new AppError('RATE_LIMIT', '请求过于频繁（429），请稍后重试。', 429);
+    default:
+      if (status >= 500) return new AppError('SERVER', '模型服务暂时不可用（' + status + '），已自动重试仍失败，请稍后再试。', status);
+      return new AppError('HTTP', '请求失败（' + status + '）' + d, status);
+  }
+}
+
+/**
+ * 调用 OpenAI 兼容的 Chat Completions 接口（DeepSeek 官方格式）。
+ * 特性：429/5xx/网络错误退避重试；400 且提示 thinking 字段不被支持时自动去掉该字段重试。
+ */
+async function callLLM({ messages, model, maxTokens, temperature, timeoutMs }) {
+  const s = await getSettings();
+  if (!s.apiKey || !String(s.apiKey).trim()) {
+    throw new AppError('NO_API_KEY', '尚未配置 API Key：请打开插件设置，填写 DeepSeek API Key。');
+  }
+  if (!s.apiBase || !String(s.apiBase).trim()) {
+    throw new AppError('BAD_CONFIG', '尚未配置 API 地址（Base URL）。');
+  }
+  const url = normalizeEndpoint(s.apiBase);
+  const useModel = (model || s.model || DEFAULTS.model).trim();
+  const body = {
+    model: useModel,
+    messages,
+    stream: false,
+    max_tokens: maxTokens || 4096
+  };
+  const temp = temperature == null ? Number(s.temperature) : temperature;
+  if (Number.isFinite(temp)) body.temperature = temp;
+  if (!s.compatMode) body.thinking = s.thinking ? { type: 'enabled' } : { type: 'disabled' };
+
+  const retryable = new Set([408, 409, 429, 500, 502, 503, 504]);
+  let lastErr = null;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs || 120000);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + String(s.apiKey).trim()
+        },
+        body: JSON.stringify(body),
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      const raw = await res.text();
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch (e) { /* ignore */ }
+
+      if (!res.ok) {
+        const detail = (data && data.error && (data.error.message || data.error)) || (data && data.message) || raw;
+        // 兼容模式兜底：部分网关不认识 thinking 字段
+        if (res.status === 400 && body.thinking && /thinking/i.test(String(detail))) {
+          delete body.thinking;
+          attempt--; // 不消耗重试次数
+          continue;
+        }
+        const err = mapHttpError(res.status, typeof detail === 'string' ? detail : JSON.stringify(detail));
+        if (retryable.has(res.status) && attempt < 2) {
+          lastErr = err;
+          const wait = res.status === 429 ? 1200 * (attempt + 1) : 700 * (attempt + 1);
+          await sleep(wait);
+          continue;
+        }
+        throw err;
+      }
+
+      const choice = data && data.choices && data.choices[0];
+      let content = choice && choice.message && choice.message.content;
+      if (Array.isArray(content)) content = content.map((p) => typeof p === 'string' ? p : (p && p.text) || '').join('');
+      if (typeof content !== 'string' || !content.trim()) {
+        if (choice && choice.finish_reason === 'content_filter') {
+          throw new AppError('FILTERED', '内容被模型安全策略拦截，请调整内容后重试。', 400);
+        }
+        throw new AppError('EMPTY', '模型返回为空，请重试。', 502);
+      }
+      return content;
+    } catch (e) {
+      clearTimeout(timer);
+      if (e instanceof AppError) throw e;
+      const aborted = e && e.name === 'AbortError';
+      lastErr = new AppError('NETWORK', aborted
+        ? '请求超时，请检查网络或稍后重试。'
+        : '网络请求失败：无法连接模型 API（' + ((e && e.message) || e) + '）。', 0);
+      if (attempt < 2) { await sleep(800 * (attempt + 1)); continue; }
+      throw lastErr;
+    }
+  }
+  throw lastErr || new AppError('UNKNOWN', '请求失败，请重试。', 0);
+}
+
+/* ============================ JSON 解析 ============================ */
+
+function extractJSON(text) {
+  let t = String(text || '').trim();
+  t = t.replace(/^```[a-zA-Z]*\s*/, '').replace(/```\s*$/, '').trim();
+  try { return JSON.parse(t); } catch (e) { /* continue */ }
+  const s = t.search(/[{[]/);
+  if (s < 0) return null;
+  // 从最早的 { 或 [ 开始，尝试逐步匹配到最后一个闭合符
+  const open = t[s];
+  const close = open === '{' ? '}' : ']';
+  const e = t.lastIndexOf(close);
+  if (e > s) {
+    try { return JSON.parse(t.slice(s, e + 1)); } catch (err) { /* continue */ }
+  }
+  // 逐字符配对（忽略字符串内的括号）
+  let depth = 0, inStr = false, esc = false;
+  for (let i = s; i < t.length; i++) {
+    const ch = t[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === open) depth++;
+    else if (ch === close) {
+      depth--;
+      if (depth === 0) {
+        try { return JSON.parse(t.slice(s, i + 1)); } catch (err) { return null; }
+      }
+    }
+  }
+  return null;
+}
+
+/* ============================ 文本翻译 ============================ */
+
+const CACHE_MAX = 4000;
+const cache = new Map();
+
+function cacheGet(k) {
+  if (!cache.has(k)) return undefined;
+  const v = cache.get(k);
+  cache.delete(k);
+  cache.set(k, v);
+  return v;
+}
+function cacheSet(k, v) {
+  if (cache.has(k)) cache.delete(k);
+  cache.set(k, v);
+  while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+}
+
+const SCENE_HINT = {
+  webpage: '网页正文，保持自然流畅，保留链接文字、专有名词与数字；不添加解释。',
+  selection: '用户划词选中的片段，可能不完整，按上下文给出最自然简洁的译文。',
+  email: '电子邮件正文，语气正式得体，保留称呼、落款、日期、金额、单号与链接；按原文分段。',
+  subtitle: '视频字幕条目：每条独立翻译，简短口语化、符合对话语境；不合并、不拆分、不添加句号或解释；每条译文长度尽量不超过原文的 1.6 倍。',
+  pdf: 'PDF 文档正文（可能来自论文、合同、说明书），术语准确、行文严谨，保留编号、公式与引用标记。',
+  pdf_title: 'PDF 文档标题，简洁准确。',
+  general: '通用文本，忠实通顺。'
+};
+
+function buildTranslateMessages(chunk, from, to, scene) {
+  const target = langName(to);
+  const source = (!from || from === 'auto') ? '自动识别源语言' : langName(from);
+  const hint = SCENE_HINT[scene] || SCENE_HINT.general;
+  const system = [
+    '你是专业的翻译引擎，把用户给出的 JSON 对象中 items 数组里的每条 t 字段从' + source + '翻译为' + target + '。',
+    '场景提示：' + hint,
+    '硬性要求：',
+    '1. 只输出一个 JSON 对象，格式为 {"items":[{"i":原索引,"t":"译文"}]}，不要输出解释、Markdown 代码块或任何多余文字。',
+    '2. items 的条数与顺序必须与输入完全一致（i 原样返回，不得合并、遗漏或新增）。',
+    '3. 保留原文的换行、HTML 标签、Markdown 标记、占位符/变量（如 {name}、%s、${x}）以及网址，不要翻译代码。',
+    '4. 若某条已经是' + target + '、或仅为数字/符号/网址/无需翻译的人名型号，则 t 原样返回原文。',
+    '5. 译文只包含译文本身，不要添加“译文：”之类前缀。'
+  ].join('\n');
+  const user = JSON.stringify({ items: chunk.map((t, i) => ({ i, t })) });
+  return [{ role: 'system', content: system }, { role: 'user', content: user }];
+}
+
+function parseTranslation(content, count) {
+  const data = extractJSON(content);
+  let arr = null;
+  if (Array.isArray(data)) arr = data;
+  else if (data && typeof data === 'object') {
+    arr = data.items || data.translations || data.results || data.data || null;
+  }
+  const out = new Array(count).fill(null);
+  if (Array.isArray(arr)) {
+    arr.forEach((it, idx) => {
+      if (typeof it === 'string') { if (idx < count && it !== '') out[idx] = it; return; }
+      if (!it || typeof it !== 'object') return;
+      let i = it.i != null ? Number(it.i) : (it.index != null ? Number(it.index) : (it.id != null ? Number(it.id) : idx));
+      const t = it.t != null ? it.t : (it.text != null ? it.text : (it.translation != null ? it.translation : (it.target != null ? it.target : it.translated)));
+      if (!Number.isInteger(i) || i < 0 || i >= count) {
+        if (idx < count) i = idx; else return;
+      }
+      if (typeof t === 'string') out[i] = t;
+    });
+  }
+  return out;
+}
+
+async function translateChunk(chunk, ctx) {
+  const s = ctx.settings;
+  const messages = buildTranslateMessages(chunk, ctx.from, ctx.to, ctx.scene);
+  const totalChars = chunk.reduce((n, t) => n + t.length, 0);
+  const maxTokens = Math.min(16000, Math.max(1024, 400 + Math.ceil(totalChars * 2.6)));
+  const content = await callLLM({
+    messages,
+    model: s.model,
+    maxTokens,
+    temperature: s.thinking ? undefined : Number(s.temperature),
+    timeoutMs: 120000
+  });
+  const out = parseTranslation(content, chunk.length);
+  if (out.every((v) => v == null)) throw new AppError('BAD_OUTPUT', '模型未返回可解析的 JSON', 502);
+  return out;
+}
+
+function isFatal(e) {
+  return e instanceof AppError && (e.code === 'NO_API_KEY' || e.code === 'AUTH' || e.code === 'BALANCE' || e.code === 'BAD_CONFIG');
+}
+
+/** 带缺失项重试与二分降级的块翻译；致命错误（鉴权/余额/未配置）向上抛出 */
+async function translateChunkSafe(chunk, ctx) {
+  try {
+    const out = await translateChunk(chunk, ctx);
+    const fixed = out.slice();
+    const missing = [];
+    for (let i = 0; i < chunk.length; i++) if (fixed[i] == null || fixed[i] === '') missing.push(i);
+    for (const i of missing.slice(0, 8)) {
+      try {
+        const one = await translateChunk([chunk[i]], ctx);
+        fixed[i] = one[0] != null && one[0] !== '' ? one[0] : chunk[i];
+      } catch (e) {
+        if (isFatal(e)) throw e;
+        fixed[i] = chunk[i];
+      }
+    }
+    return fixed.map((v, i) => (v == null || v === '') ? chunk[i] : v);
+  } catch (e) {
+    if (e instanceof AppError && e.code === 'BAD_OUTPUT') {
+      if (chunk.length <= 1) return chunk.slice();
+      if (chunk.length === 2) {
+        const r = [];
+        for (const t of chunk) {
+          try {
+            const o = await translateChunk([t], ctx);
+            r.push(o[0] != null && o[0] !== '' ? o[0] : t);
+          } catch (e2) {
+            if (isFatal(e2)) throw e2;
+            r.push(t);
+          }
+        }
+        return r;
+      }
+      const mid = Math.ceil(chunk.length / 2);
+      const a = await translateChunkSafe(chunk.slice(0, mid), ctx);
+      const b = await translateChunkSafe(chunk.slice(mid), ctx);
+      return a.concat(b);
+    }
+    throw e;
+  }
+}
+
+/**
+ * 批量翻译：去重 → 缓存 → 分块 → 并发 3 → 回填。
+ * @param {string[]} texts
+ * @param {{from?:string,to?:string,scene?:string}} opts
+ * @returns {Promise<string[]>}
+ */
+async function translateTexts(texts, opts) {
+  if (!Array.isArray(texts)) throw new AppError('BAD_INPUT', 'texts 必须为数组');
+  opts = opts || {};
+  const s = await getSettings();
+  const to = opts.to || s.targetLang || DEFAULTS.targetLang;
+  const from = opts.from || 'auto';
+  const scene = opts.scene || 'general';
+  const results = new Array(texts.length);
+  const keyOf = (t) => to + '|' + scene + '|' + t;
+  const need = new Map();
+
+  texts.forEach((raw, idx) => {
+    const t = typeof raw === 'string' ? raw : String(raw == null ? '' : raw);
+    if (!t.trim()) { results[idx] = t; return; }
+    const hit = cacheGet(keyOf(t));
+    if (hit !== undefined) { results[idx] = hit; return; }
+    if (!need.has(t)) need.set(t, []);
+    need.get(t).push(idx);
+  });
+
+  const uniq = Array.from(need.keys());
+  if (!uniq.length) return results;
+
+  const maxItems = clamp(4, 40, Number(s.batchSize) || 16);
+  const maxChars = 5000;
+  const chunks = [];
+  let cur = [], curLen = 0;
+  for (const t of uniq) {
+    if (cur.length && (cur.length >= maxItems || curLen + t.length > maxChars)) {
+      chunks.push(cur); cur = []; curLen = 0;
+    }
+    cur.push(t); curLen += t.length + 10;
+  }
+  if (cur.length) chunks.push(cur);
+
+  const ctx = { from, to, scene, settings: s };
+  const translated = new Map();
+  let next = 0;
+  const worker = async () => {
+    while (next < chunks.length) {
+      const chunk = chunks[next++];
+      const out = await translateChunkSafe(chunk, ctx);
+      chunk.forEach((t, i) => translated.set(t, out[i] != null ? out[i] : t));
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, chunks.length) }, worker));
+
+  uniq.forEach((t) => {
+    const tr = translated.get(t) != null ? translated.get(t) : t;
+    cacheSet(keyOf(t), tr);
+    for (const idx of need.get(t)) results[idx] = tr;
+  });
+  return results;
+}
+
+/* ============================ 视觉：图片 / 漫画翻译 ============================ */
+
+function buildVisionPrompt(mode, to, from) {
+  const target = langName(to);
+  const src = (!from || from === 'auto') ? '自动识别' : langName(from);
+  const jsonFmt = '只输出 JSON 对象，不要输出任何解释、前后缀或 Markdown 代码块标记，格式：\n{"blocks":[{"box":[x0,y0,x1,y1],"original":"原文","translation":"译文","kind":"类型"}]}\n若图片中没有可识别文字，返回 {"blocks":[]}。';
+  if (mode === 'manga') {
+    return [
+      '你是顶级的漫画本地化与 OCR 翻译引擎，将漫画图片中的文字翻译为' + target + '（源语言：' + src + '）。',
+      '请完成：',
+      '1. 定位所有对话气泡、旁白框、内心独白、拟声词（SFX）、标题与画面标注中的文字；',
+      '2. 逐块识别原文并翻译；译文要口语化、贴合人物语气与剧情，尽量精简以适配气泡空间，不要保留原文换行；',
+      '3. box 为 [x0,y0,x1,y1]，表示该文字区域在图片内的归一化坐标（取值 0-1000，左上角为原点），紧贴气泡内文字范围，避免覆盖人物与画面；',
+      '4. kind 取值：dialogue（对白）/ narration（旁白）/ sfx（拟声词）/ other。',
+      '5. 拟声词可意译成简短中文拟声词或保留原样；竖排文字按正常语序翻译。',
+      jsonFmt
+    ].join('\n');
+  }
+  return [
+    '你是顶级的图片本地化与 OCR 翻译引擎，将图片中的所有可读文字翻译为' + target + '（源语言：' + src + '）。',
+    '请完成：',
+    '1. 定位图片中所有可读文字（界面文字、海报、菜单、路牌、商品包装、截图、文档等），同一行或同一段落可合并为一块；',
+    '2. 逐块识别原文并翻译；译文简洁自然，保留数字、价格、网址、单位与专有名词；涂鸦或无法辨认的装饰字可跳过；',
+    '3. box 为 [x0,y0,x1,y1]，表示该文字块在图片内的归一化坐标（取值 0-1000，左上角为原点），紧密覆盖原文字区域；',
+    '4. kind 取值：ui（界面）/ title（标题）/ body（正文）/ label（标签标牌）/ sfx（装饰字）/ other。',
+    jsonFmt
+  ].join('\n');
+}
+
+function normalizeBlock(b) {
+  if (!b || typeof b !== 'object') return null;
+  const box = b.box || b.bbox || b.rect || b.bounds;
+  let x0, y0, x1, y1;
+  if (Array.isArray(box) && box.length >= 4) {
+    x0 = Number(box[0]); y0 = Number(box[1]); x1 = Number(box[2]); y1 = Number(box[3]);
+  } else if (box && typeof box === 'object') {
+    x0 = Number(box.x != null ? box.x : (box.left != null ? box.left : 0));
+    y0 = Number(box.y != null ? box.y : (box.top != null ? box.top : 0));
+    const w = Number(box.w != null ? box.w : (box.width != null ? box.width : 0));
+    const h = Number(box.h != null ? box.h : (box.height != null ? box.height : 0));
+    x1 = box.x1 != null ? Number(box.x1) : (box.x2 != null ? Number(box.x2) : x0 + w);
+    y1 = box.y1 != null ? Number(box.y1) : (box.y2 != null ? Number(box.y2) : y0 + h);
+  } else return null;
+  if (![x0, y0, x1, y1].every(Number.isFinite)) return null;
+  // 兼容 0-1 归一化
+  if (Math.max(Math.abs(x0), Math.abs(y0), Math.abs(x1), Math.abs(y1)) <= 1.001) {
+    x0 *= 1000; y0 *= 1000; x1 *= 1000; y1 *= 1000;
+  }
+  let lx = clamp(0, 1000, Math.min(x0, x1)), rx = clamp(0, 1000, Math.max(x0, x1));
+  let ty = clamp(0, 1000, Math.min(y0, y1)), by = clamp(0, 1000, Math.max(y0, y1));
+  if (rx - lx < 8) rx = Math.min(1000, lx + 8);
+  if (by - ty < 8) by = Math.min(1000, ty + 8);
+  const original = String(b.original != null ? b.original : (b.text != null ? b.text : (b.source != null ? b.source : (b.src != null ? b.src : '')))).trim();
+  const translation = String(b.translation != null ? b.translation : (b.translated != null ? b.translated : (b.target != null ? b.target : (b.t != null ? b.t : '')))).trim();
+  if (!original && !translation) return null;
+  return {
+    box: [Math.round(lx), Math.round(ty), Math.round(rx), Math.round(by)],
+    original,
+    translation: translation || original,
+    kind: String(b.kind || b.type || 'other')
+  };
+}
+
+function arrayBufferToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  const CH = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += CH) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  }
+  return btoa(binary);
+}
+
+const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+
+function guessMime(url, contentType) {
+  const ct = String(contentType || '').split(';')[0].trim().toLowerCase();
+  if (/^image\//.test(ct)) return ct;
+  const m = String(url || '').split(/[?#]/)[0].match(/\.(png|jpe?g|webp|gif|bmp|avif)$/i);
+  if (!m) return 'image/jpeg';
+  const ext = m[1].toLowerCase();
+  return ext === 'jpg' ? 'image/jpeg' : 'image/' + ext;
+}
+
+async function urlToDataUrl(url) {
+  url = String(url || '').trim();
+  if (!url) throw new AppError('BAD_INPUT', '缺少图片地址');
+  if (/^data:image\//i.test(url)) return url;
+  if (!/^https?:\/\//i.test(url)) throw new AppError('BAD_INPUT', '仅支持 http(s) 或 data 图片地址');
+  let res;
+  try {
+    res = await fetch(url, { credentials: 'omit' });
+  } catch (e) {
+    throw new AppError('NETWORK', '图片下载失败：' + ((e && e.message) || e), 0);
+  }
+  if (!res.ok) throw new AppError('BAD_REQUEST', '图片下载失败（HTTP ' + res.status + '），请尝试在图片工作台中上传本地图片。', res.status);
+  const buf = await res.arrayBuffer();
+  if (!buf.byteLength) throw new AppError('BAD_REQUEST', '图片内容为空');
+  if (buf.byteLength > MAX_IMAGE_BYTES) {
+    throw new AppError('TOO_LARGE', '图片超过 12MB，请压缩后重试（可在图片工作台粘贴或上传，会自动缩放）。');
+  }
+  return 'data:' + guessMime(url, res.headers.get('content-type')) + ';base64,' + arrayBufferToBase64(buf);
+}
+
+async function handleVision(msg) {
+  const s = await getSettings();
+  const to = msg.to || s.targetLang || DEFAULTS.targetLang;
+  const from = msg.from || 'auto';
+  const mode = msg.mode === 'manga' ? 'manga' : 'image';
+  let dataUrl = msg.image;
+  if (!dataUrl) dataUrl = await urlToDataUrl(msg.imageUrl);
+  const prompt = buildVisionPrompt(mode, to, from);
+  const content = await callLLM({
+    model: (s.visionModel && s.visionModel.trim()) || s.model,
+    messages: [
+      { role: 'system', content: '你只输出合法 JSON，不输出解释、前后缀或 Markdown 代码块。' },
+      { role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: dataUrl } }] }
+    ],
+    maxTokens: 4096,
+    temperature: 0.1,
+    timeoutMs: 180000
+  });
+  const data = extractJSON(content);
+  if (!data) throw new AppError('BAD_OUTPUT', '模型未返回可解析的识别结果，请重试。', 502);
+  const raw = Array.isArray(data) ? data : (data.blocks || data.items || data.results || data.regions || []);
+  const blocks = raw.map(normalizeBlock).filter(Boolean);
+  return { ok: true, blocks, mode, to, rawCount: raw.length };
+}
+
+/* ============================ 下载 ============================ */
+
+function utf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(String(str));
+  const CH = 0x8000;
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += CH) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  return btoa(bin);
+}
+
+function sanitizeFilename(name) {
+  let n = String(name || 'download.txt').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim();
+  if (n.length > 120) {
+    const dot = n.lastIndexOf('.');
+    const ext = dot > 0 ? n.slice(dot) : '';
+    n = n.slice(0, 120 - ext.length) + ext;
+  }
+  return n || 'download.txt';
+}
+
+async function handleDownload(msg) {
+  const text = String(msg.text == null ? '' : msg.text);
+  if (!text) throw new AppError('BAD_INPUT', '下载内容为空');
+  const mime = msg.mime || 'application/octet-stream';
+  const url = 'data:' + mime + ';charset=utf-8;base64,' + utf8ToBase64(text);
+  const id = await chrome.downloads.download({
+    url,
+    filename: sanitizeFilename(msg.filename),
+    conflictAction: 'uniquify',
+    saveAs: false
+  });
+  return { ok: true, id };
+}
+
+/* ============================ YouTube 字幕 ============================ */
+
+/** 在页面主世界执行：读取播放器字幕轨道（函数体必须自包含） */
+function pageGetYTInfo() {
+  try {
+    const player = document.getElementById('movie_player');
+    const p = window.ytInitialPlayerResponse || (player && typeof player.getPlayerResponse === 'function' && player.getPlayerResponse());
+    if (!p) return { error: '未获取到播放器信息，请等视频加载完成后重试或刷新页面。' };
+    const tracks = (((p.captions || {}).playerCaptionsTracklistRenderer || {}).captionTracks) || [];
+    const vd = p.videoDetails || {};
+    return {
+      title: vd.title || document.title.replace(/\s*-\s*YouTube$/, ''),
+      videoId: vd.videoId || '',
+      tracks: tracks.map((t) => ({
+        name: (t.name && (t.name.simpleText || (t.name.runs && t.name.runs[0] && t.name.runs[0].text))) || t.languageCode || '',
+        lang: t.languageCode || '',
+        kind: t.kind || '',
+        baseUrl: t.baseUrl || ''
+      })).filter((t) => t.baseUrl)
+    };
+  } catch (e) {
+    return { error: String((e && e.message) || e) };
+  }
+}
+
+function decodeXml(s) {
+  return String(s || '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, n) => String.fromCharCode(parseInt(n, 16)));
+}
+
+function parseTimedText(text) {
+  const cues = [];
+  let parsed = null;
+  try { parsed = JSON.parse(text); } catch (e) { /* xml fallback */ }
+  if (parsed && Array.isArray(parsed.events)) {
+    for (const ev of parsed.events) {
+      if (!ev || !Array.isArray(ev.segs)) continue;
+      const s = ev.segs.map((x) => x.utf8 || '').join('').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!s) continue;
+      cues.push({ start: Number(ev.tStartMs) || 0, dur: Number(ev.dDurationMs) || 0, text: s });
+    }
+  } else {
+    const re = /<text[^>]*start="([\d.]+)"[^>]*dur="([\d.]+)"[^>]*>([\s\S]*?)<\/text>/g;
+    let m;
+    while ((m = re.exec(text))) {
+      const s = decodeXml(m[3]).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      if (s) cues.push({ start: Math.round(parseFloat(m[1]) * 1000), dur: Math.round(parseFloat(m[2]) * 1000), text: s });
+    }
+  }
+  cues.sort((a, b) => a.start - b.start);
+  for (let i = 0; i < cues.length; i++) {
+    if (!cues[i].dur) cues[i].dur = cues[i + 1] ? cues[i + 1].start - cues[i].start : 4000;
+    cues[i].dur = clamp(300, 20000, cues[i].dur);
+  }
+  // 合并连续重复行（滚动式自动字幕常见）
+  const out = [];
+  for (const c of cues) {
+    const prev = out[out.length - 1];
+    if (prev && prev.text === c.text && c.start <= prev.start + prev.dur + 300) {
+      prev.dur = Math.max(prev.dur, c.start + c.dur - prev.start);
+      continue;
+    }
+    out.push(c);
+  }
+  return out.slice(0, 8000);
+}
+
+async function handleYtFetch(msg) {
+  const rawUrl = msg.baseUrl;
+  if (!rawUrl) throw new AppError('BAD_INPUT', '缺少字幕地址');
+  let u;
+  try { u = new URL(rawUrl); } catch (e) { throw new AppError('BAD_INPUT', '字幕地址无效'); }
+  if (u.protocol !== 'https:' || !/(^|\.)(youtube\.com|youtube-nocookie\.com|google\.com)$/i.test(u.hostname)) {
+    throw new AppError('BAD_INPUT', '字幕地址域名不受信任：' + u.hostname);
+  }
+  u.searchParams.set('fmt', 'json3');
+  let res;
+  try {
+    res = await fetch(u.toString(), { credentials: 'include' });
+  } catch (e) {
+    throw new AppError('NETWORK', '字幕下载失败：' + ((e && e.message) || e), 0);
+  }
+  if (!res.ok) throw new AppError('SERVER', '字幕下载失败（HTTP ' + res.status + '），该视频可能未开放此字幕。', res.status);
+  const text = await res.text();
+  const cues = parseTimedText(text);
+  if (!cues.length) throw new AppError('BAD_OUTPUT', '该字幕轨道为空，请换一个字幕轨道。');
+  return { ok: true, cues };
+}
+
+/* ============================ 消息路由 ============================ */
+
+async function handleMessage(msg, sender) {
+  switch (msg.type) {
+    case 'HY_TRANSLATE': {
+      const results = await translateTexts(msg.texts, { from: msg.from, to: msg.to, scene: msg.scene });
+      return { ok: true, results };
+    }
+    case 'HY_VISION':
+      return handleVision(msg);
+    case 'HY_DOWNLOAD':
+      return handleDownload(msg);
+    case 'HY_OPEN': {
+      const tab = await openTab(msg.page, msg.url);
+      return { ok: true, tabId: tab && tab.id };
+    }
+    case 'HY_TEST': {
+      const s = await getSettings();
+      const t0 = Date.now();
+      const reply = await callLLM({
+        messages: [{ role: 'user', content: '请只回复两个字：正常' }],
+        model: s.model,
+        maxTokens: 16,
+        temperature: 0,
+        timeoutMs: 60000
+      });
+      return { ok: true, reply: reply.trim().slice(0, 40), ms: Date.now() - t0, model: s.model, endpoint: normalizeEndpoint(s.apiBase) };
+    }
+    case 'HY_YT_TRACKS': {
+      const tabId = msg.tabId != null ? msg.tabId : (sender.tab && sender.tab.id);
+      if (tabId == null) throw new AppError('BAD_INPUT', '未找到 YouTube 标签页');
+      let results;
+      try {
+        results = await chrome.scripting.executeScript({
+          target: { tabId, frameIds: [0] },
+          world: 'MAIN',
+          func: pageGetYTInfo
+        });
+      } catch (e) {
+        throw new AppError('BAD_REQUEST', '无法读取播放器信息（请确认当前为 YouTube 视频页并刷新后重试）：' + ((e && e.message) || e), 0);
+      }
+      const info = (results && results[0] && results[0].result) || {};
+      if (info.error) throw new AppError('BAD_OUTPUT', info.error);
+      return { ok: true, title: info.title || '', videoId: info.videoId || '', tracks: info.tracks || [] };
+    }
+    case 'HY_IMAGE_FETCH': {
+      const dataUrl = await urlToDataUrl(msg.url);
+      return { ok: true, dataUrl };
+    }
+    case 'HY_YT_FETCH':
+      return handleYtFetch(msg);
+    default:
+      throw new AppError('BAD_INPUT', '未知消息类型：' + msg.type);
+  }
+}
+
+const HANDLED = new Set(['HY_TRANSLATE', 'HY_VISION', 'HY_DOWNLOAD', 'HY_OPEN', 'HY_TEST', 'HY_YT_TRACKS', 'HY_YT_FETCH', 'HY_IMAGE_FETCH']);
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg.type !== 'string' || !HANDLED.has(msg.type)) return;
+  handleMessage(msg, sender)
+    .then((res) => sendResponse(res))
+    .catch((err) => {
+      if (!(err instanceof AppError)) console.error('[HY] unexpected error', err);
+      sendResponse({ ok: false, error: userMessage(err), code: (err && err.code) || 'ERROR', status: (err && err.status) || 0 });
+    });
+  return true;
+});

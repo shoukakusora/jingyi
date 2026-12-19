@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鲸译 · 设置</title>
+<link rel="stylesheet" href="options.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div class="brand">
+      <div class="logo">鲸</div>
+      <div>
+        <h1>鲸译 · 设置</h1>
+        <p>DeepSeek-V4.1-Flash-1214（<code>deepseek-flash</code>）驱动：网页 / PDF / 漫画 / 图片 / YouTube 双语字幕 / 邮件翻译</p>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="card-head">
+        <h2>模型 API</h2>
+        <span class="pill">OpenAI 兼容格式</span>
+      </div>
+
+      <div class="field">
+        <label for="apiBase">Base URL</label>
+        <input id="apiBase" type="text" spellcheck="false" autocomplete="off" placeholder="https://api.deepseek.com">
+        <div class="hint">DeepSeek 官方地址 <code>https://api.deepseek.com</code> 即可（会自动补全 <code>/v1/chat/completions</code>）；也支持填写完整端点或任意 OpenAI 兼容网关。</div>
+      </div>
+
+      <div class="field">
+        <label for="apiKey">API Key</label>
+        <div class="key-row">
+          <input id="apiKey" type="password" spellcheck="false" autocomplete="off" placeholder="sk-...">
+          <button id="toggleKey" class="btn ghost" type="button">显示</button>
+        </div>
+        <div class="hint">在 platform.deepseek.com 创建。仅保存在本机浏览器存储中，不会上传到除模型 API 之外的任何地方。</div>
+      </div>
+
+      <div class="grid2">
+        <div class="field">
+          <label for="model">主模型</label>
+          <input id="model" type="text" spellcheck="false" autocomplete="off" placeholder="deepseek-flash">
+          <div class="hint">官方别名 <code>deepseek-flash</code> 当前指向 <strong>DeepSeek-V4.1-Flash-1214</strong>，调用方式与价格不变。</div>
+        </div>
+        <div class="field">
+          <label for="visionModel">视觉模型（图片 / 漫画 / PDF 识别）</label>
+          <input id="visionModel" type="text" spellcheck="false" autocomplete="off" placeholder="留空 = 与主模型相同">
+          <div class="hint">留空即复用 <code>deepseek-flash</code>（已支持图像理解）。</div>
+        </div>
+      </div>
+
+      <div class="grid2">
+        <div class="field">
+          <label for="temperature">温度（temperature）</label>
+          <input id="temperature" type="number" min="0" max="1.5" step="0.1" placeholder="0.2">
+          <div class="hint">翻译建议 0.1 ~ 0.3，越低越稳定。</div>
+        </div>
+        <div class="field">
+          <label for="batchSize">批量条数（每次请求）</label>
+          <input id="batchSize" type="number" min="4" max="40" step="1" placeholder="16">
+          <div class="hint">一次请求合并翻译的文本段数，16 左右兼顾速度与稳定。</div>
+        </div>
+      </div>
+
+      <div class="switches">
+        <label class="switch">
+          <input id="thinking" type="checkbox">
+          <div>
+            <div class="sw-t">开启深度思考模式</div>
+            <div class="sw-d">更慢、消耗更多 token；通常翻译任务不需要。默认关闭（请求体 <code>thinking.type = disabled</code>）。</div>
+          </div>
+        </label>
+        <label class="switch">
+          <input id="compatMode" type="checkbox">
+          <div>
+            <div class="sw-t">兼容模式（不发送 <code>thinking</code> 字段）</div>
+            <div class="sw-d">使用第三方 OpenAI 兼容网关且网关不认识 <code>thinking</code> 字段时勾选。</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="test-row">
+        <button id="btnTest" class="btn" type="button">测试连接</button>
+        <span id="testResult" class="test-result"></span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2>翻译偏好</h2></div>
+
+      <div class="grid2">
+        <div class="field">
+          <label for="targetLang">目标语言</label>
+          <select id="targetLang"></select>
+          <div class="hint">网页、PDF、漫画、字幕、邮件默认都翻译为该语言。</div>
+        </div>
+        <div class="field">
+          <label for="inlineImageMode">右键图片翻译默认模式</label>
+          <select id="inlineImageMode">
+            <option value="image">图片模式（界面 / 海报 / 截图 / 菜单）</option>
+            <option value="manga">漫画模式（气泡对白 / 旁白优先，适配气泡空间）</option>
+          </select>
+          <div class="hint">右键图片后，覆盖层右上角也可随时切换模式重译。</div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>网页译文样式</label>
+        <div class="styles" id="pageStyleGroup">
+          <label class="style-opt">
+            <input type="radio" name="pageStyle" value="border">
+            <div class="style-card">
+              <div class="style-t">双语 · 边线</div>
+              <div class="style-d">原文下方显示译文，左侧蓝色细线区分</div>
+            </div>
+          </label>
+          <label class="style-opt">
+            <input type="radio" name="pageStyle" value="highlight">
+            <div class="style-card">
+              <div class="style-t">双语 · 高亮</div>
+              <div class="style-d">译文带浅蓝底色，更醒目</div>
+            </div>
+          </label>
+          <label class="style-opt">
+            <input type="radio" name="pageStyle" value="replace">
+            <div class="style-card">
+              <div class="style-t">仅译文</div>
+              <div class="style-d">用译文替换原文（可一键恢复）</div>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="btnSave" class="btn primary" type="button">保存设置</button>
+        <span id="saveMsg" class="save-msg"></span>
+      </div>
+    </section>
+
+    <section class="card tips">
+      <div class="card-head"><h2>使用速查</h2></div>
+      <ul>
+        <li><strong>网页翻译</strong>：点击工具栏「鲸译」→ 翻译当前页面；快捷键 <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> 切换；选中文字出现「译」气泡即可划词翻译。</li>
+        <li><strong>PDF 翻译</strong>：打开 PDF 标签页后从弹窗进入，或在「PDF 工作台」上传本地 PDF；逐页对照，悬停译文可看原文。</li>
+        <li><strong>漫画 / 图片翻译</strong>：右键任意图片 →「鲸译：翻译此图片（覆盖显示）」；或打开「图片工作台」上传 / 粘贴 / 输入图片地址，可导出译文图片。</li>
+        <li><strong>YouTube 双语字幕</strong>：在 YouTube 视频页打开弹窗 →「打开双语字幕面板」，下载双语 SRT / VTT，或开启视频实时双语覆盖。</li>
+        <li><strong>邮件翻译</strong>：Gmail / Outlook / QQ 邮箱 / 163 / 126 页面右下角「译邮件」按钮，翻译主题与正文，可随时收起。</li>
+      </ul>
+    </section>
+  </main>
+</div>
+<script src="../shared/defaults.js"></script>
+<script src="options.js"></script>
+</body>
+</html>

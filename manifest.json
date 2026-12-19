@@ -1,0 +1,74 @@
+{
+  "manifest_version": 3,
+  "name": "鲸译 · DeepSeek V4.1 全能翻译",
+  "short_name": "鲸译",
+  "version": "1.0.0",
+  "description": "接入 DeepSeek-V4.1-Flash-1214（deepseek-flash）API 的翻译插件：网页、PDF、漫画、图片、YouTube 双语字幕下载与电子邮件翻译。",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "鲸译",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "options_page": "src/options/options.html",
+  "background": {
+    "service_worker": "src/background/service-worker.js"
+  },
+  "permissions": [
+    "storage",
+    "contextMenus",
+    "scripting",
+    "downloads",
+    "activeTab",
+    "tabs"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "commands": {
+    "toggle-page": {
+      "suggested_key": { "default": "Alt+Shift+T" },
+      "description": "翻译 / 恢复当前页面"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": [
+        "src/shared/defaults.js",
+        "src/content/ui.js",
+        "src/content/webpage.js",
+        "src/content/image.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    },
+    {
+      "matches": ["*://*.youtube.com/*"],
+      "js": ["src/content/youtube.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "*://mail.google.com/*",
+        "*://outlook.live.com/*",
+        "*://outlook.office.com/*",
+        "*://outlook.office365.com/*",
+        "*://mail.qq.com/*",
+        "*://exmail.qq.com/*",
+        "*://mail.163.com/*",
+        "*://mail.126.com/*"
+      ],
+      "js": ["src/content/mail.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

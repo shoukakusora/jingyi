@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鲸译 · 图片 / 漫画翻译工作台</title>
+<link rel="stylesheet" href="image.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <span class="logo">鲸</span>
+    <span class="name">图片 / 漫画翻译</span>
+    <span class="badge">DeepSeek V4.1 Flash · 视觉</span>
+  </div>
+  <div class="tools">
+    <div class="seg-group" id="modeGroup">
+      <button class="seg active" data-mode="image" title="界面、海报、菜单、截图、商品图">图片模式</button>
+      <button class="seg" data-mode="manga" title="漫画气泡对白、旁白、拟声词">漫画模式</button>
+    </div>
+    <select id="langSel" class="sel" title="目标语言"></select>
+    <button id="btnUpload" class="btn">上传图片</button>
+    <input id="fileInput" type="file" accept="image/*" hidden>
+    <button id="btnTranslate" class="btn primary" disabled>翻译图片</button>
+    <button id="btnView" class="btn" disabled>显示原文</button>
+    <button id="btnExport" class="btn" disabled>导出译文 PNG</button>
+    <button id="btnCopy" class="btn" disabled>复制译文</button>
+  </div>
+</header>
+
+<main class="stage" id="stage">
+  <section id="empty" class="empty">
+    <div class="empty-card">
+      <div class="empty-ico">图</div>
+      <h2>把图片拖到这里，或粘贴 / 上传 / 输入网址</h2>
+      <p><strong>图片模式</strong>：界面截图、海报、菜单、路牌、商品包装、文档照片，逐块识别并翻译，覆盖在原文位置。</p>
+      <p><strong>漫画模式</strong>：识别对话气泡、旁白框、拟声词，按漫画语境口语化翻译，自动收缩字号适配气泡空间。</p>
+      <p class="small">也可以直接在任意网页上右键图片 →「鲸译：翻译此图片（覆盖显示）」，无需离开当前页面。</p>
+      <div class="url-row">
+        <input id="urlInput" type="text" spellcheck="false" placeholder="粘贴图片网址 https://…jpg / png / webp">
+        <button id="btnLoadUrl" class="btn">加载网址</button>
+      </div>
+      <div class="empty-btns">
+        <button id="btnEmptyUpload" class="btn primary">选择本地图片</button>
+        <span>支持拖入文件、Ctrl + V 粘贴剪贴板图片</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="workspace" class="workspace hidden">
+    <div class="img-wrap" id="imgWrap" data-view="tr">
+      <img id="previewImg" alt="待翻译图片">
+      <div class="st-overlay" id="overlay"></div>
+      <div class="st-loading hidden" id="loading">识别并翻译中<i></i></div>
+    </div>
+    <div id="info" class="info"></div>
+  </section>
+</main>
+
+<div id="dropMask" class="drop-mask hidden"><div>松开鼠标，载入图片</div></div>
+<div id="toast" class="toast"></div>
+
+<script src="../shared/defaults.js"></script>
+<script src="image.js"></script>
+</body>
+</html>

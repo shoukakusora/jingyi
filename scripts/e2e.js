@@ -1,0 +1,446 @@
+// 鲸译 · 端到端冒烟测试：真实 Chrome(headless=new) + 本地 Mock LLM/资源服务器
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const { spawn, execSync } = require('child_process');
+const https = require('https');
+
+const ROOT = path.resolve(__dirname, '..');
+const PORT = 8890;      // HTTP：静态页 / Mock LLM
+const TLS_PORT = 8899;  // HTTPS：仅 /timedtext（SW 强制要求 https）
+const CDP_PORT = 9455;
+const CHROME = process.env.HY_BROWSER || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'; // 新版 Chrome 品牌版禁止 --load-extension，Edge 可用
+const PROFILE = path.join(os.tmpdir(), 'hy-e2e-' + Date.now());
+fs.mkdirSync(PROFILE, { recursive: true });
+
+const llmRequests = [];
+let mockDelay = 15;
+
+/* ---------- 最小 PDF 生成 ---------- */
+function buildPdf() {
+  const c1 = 'BT /F1 24 Tf 72 720 Td (Hello PDF World) Tj ET';
+  const c2 = 'BT /F1 14 Tf 72 560 Td (This is the second paragraph for translation testing.) Tj ET';
+  const content = c1 + '\n' + c2;
+  const objs = [];
+  objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+  objs[2] = '<< /Type /Pages /Kids [3 0 R] /Count 1 >>';
+  objs[3] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>';
+  objs[4] = '<< /Length ' + Buffer.byteLength(content) + ' >>\nstream\n' + content + '\nendstream';
+  objs[5] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
+  let pdf = '%PDF-1.4\n';
+  const offsets = [];
+  for (let i = 1; i < objs.length; i++) {
+    offsets[i] = Buffer.byteLength(pdf);
+    pdf += i + ' 0 obj\n' + objs[i] + '\nendobj\n';
+  }
+  const xref = Buffer.byteLength(pdf);
+  pdf += 'xref\n0 ' + objs.length + '\n0000000000 65535 f \n';
+  for (let i = 1; i < objs.length; i++) pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+  pdf += 'trailer\n<< /Size ' + objs.length + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
+  return Buffer.from(pdf, 'latin1');
+}
+
+/* ---------- Mock 服务器 ---------- */
+function mockLLM(body) {
+  const user = body.messages[body.messages.length - 1];
+  const content = user && user.content;
+  if (Array.isArray(content)) {
+    const isManga = /对话气泡/.test(content[0].text);
+    return { blocks: [
+      { box: [100, 100, 520, 260], original: 'Hello bubble', translation: isManga ? '你好，气泡' : '你好（图片）', kind: isManga ? 'dialogue' : 'title' },
+      { box: [520, 500, 900, 720], original: 'WOW', translation: '哇！', kind: 'sfx' }
+    ] };
+  }
+  let items = [];
+  try { items = JSON.parse(content).items || []; } catch (e) { /* ignore */ }
+  return { items: items.map((it) => ({ i: it.i, t: '译:' + it.t })) };
+}
+
+const PNG = fs.readFileSync(path.join(ROOT, 'icons/icon128.png'));
+
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://' + (req.headers.host || '127.0.0.1'));
+  const send = (code, type, body) => { res.writeHead(code, { 'Content-Type': type, 'Access-Control-Allow-Origin': '*' }); res.end(body); };
+  if (req.method === 'POST' && u.pathname === '/v1/chat/completions') {
+    let raw = '';
+    req.on('data', (d) => { raw += d; });
+    req.on('end', () => {
+      try {
+        const body = JSON.parse(raw);
+        llmRequests.push({ url: req.url, body });
+        setTimeout(() => send(200, 'application/json', JSON.stringify({
+          id: 'mock', object: 'chat.completion', model: body.model,
+          choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(mockLLM(body)) }, finish_reason: 'stop' }]
+        })), mockDelay);
+      } catch (e) {
+        send(400, 'application/json', JSON.stringify({ error: { message: 'bad json' } }));
+      }
+    });
+    return;
+  }
+  if (u.pathname === '/test.pdf') return send(200, 'application/pdf', buildPdf());
+  if (u.pathname === '/test.png') return send(200, 'image/png', PNG);
+  if (u.pathname === '/timedtext') {
+    return send(200, 'application/json', JSON.stringify({ events: [
+      { tStartMs: 0, dDurationMs: 2000, segs: [{ utf8: 'Hello' }, { utf8: ' world\n' }] },
+      { tStartMs: 2000, dDurationMs: 1500, segs: [{ utf8: 'Second subtitle line' }] },
+      { tStartMs: 5000, dDurationMs: 1500, segs: [{ utf8: 'Third line here' }] }
+    ] }));
+  }
+  if (u.pathname === '/page.html') {
+    return send(200, 'text/html; charset=utf-8', '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Test Article</title></head><body><article><h1>Hello World</h1><p>This is a test paragraph with enough English text for translation.</p><p>Dynamic content will be added later.</p></article></body></html>');
+  }
+  if (u.pathname === '/img.html') {
+    return send(200, 'text/html; charset=utf-8', '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Image Test</title></head><body style="margin:40px"><h2>Right-click image test</h2><img id="pic" src="/test.png" width="320" height="320" alt="test"><p>Below image text.</p></body></html>');
+  }
+  if (u.pathname === '/watch') {
+    return send(200, 'text/html; charset=utf-8', `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Mock Video - YouTube</title></head><body>
+<div id="movie_player" style="position:relative;width:640px;height:360px;background:#000"><video class="html5-main-video" style="width:640px;height:360px"></video></div>
+<script>
+window.ytInitialPlayerResponse = { videoDetails: { title: 'Mock Video', videoId: 'vid123' }, captions: { playerCaptionsTracklistRenderer: { captionTracks: [
+  { name: { simpleText: 'English' }, languageCode: 'en', kind: '', baseUrl: 'https://www.youtube.com:${TLS_PORT}/timedtext?v=vid123&lang=en' },
+  { name: { runs: [{ text: 'English (auto-generated)' }] }, languageCode: 'en', kind: 'asr', baseUrl: 'https://www.youtube.com:${TLS_PORT}/timedtext?v=vid123&lang=en&kind=asr' }
+] } } };
+</script></body></html>`);
+  }
+  if (u.pathname === '/mail') {
+    return send(200, 'text/html; charset=utf-8', '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Inbox - Mock Mail</title></head><body style="font-family:sans-serif;max-width:760px;margin:30px auto"><div role="main"><h2 class="hP">Order confirmation #12345</h2><div class="a3s aiL">Dear customer, your order has been shipped. Please check the tracking link below. Thank you for shopping with us.</div></div></body></html>');
+  }
+  send(404, 'text/plain', 'not found');
+});
+
+/* ---------- HTTPS 字幕服务器（仅 /timedtext） ---------- */
+const timedTextJson = JSON.stringify({ events: [
+  { tStartMs: 0, dDurationMs: 2000, segs: [{ utf8: 'Hello' }, { utf8: ' world\n' }] },
+  { tStartMs: 2000, dDurationMs: 1500, segs: [{ utf8: 'Second subtitle line' }] },
+  { tStartMs: 5000, dDurationMs: 1500, segs: [{ utf8: 'Third line here' }] }
+] });
+function startTlsServer() {
+  execSync('openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 1 -subj "/CN=www.youtube.com" -addext "subjectAltName=DNS:www.youtube.com,DNS:youtube.com,IP:127.0.0.1"', { cwd: PROFILE, stdio: 'ignore' });
+  const tls = https.createServer({ key: fs.readFileSync(path.join(PROFILE, 'key.pem')), cert: fs.readFileSync(path.join(PROFILE, 'cert.pem')) }, (req, res) => {
+    const u = new URL(req.url, 'https://www.youtube.com:' + TLS_PORT);
+    if (u.pathname === '/timedtext') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(timedTextJson); return; }
+    res.writeHead(404); res.end('not found');
+  });
+  return new Promise((resolve) => tls.listen(TLS_PORT, '127.0.0.1', () => resolve(tls)));
+}
+
+/* ---------- CDP ---------- */
+async function connect(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('ws connect failed')); });
+  let id = 0;
+  const pending = new Map();
+  const events = { exceptions: [], logs: [] };
+  ws.onmessage = (ev) => {
+    let msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    if (msg.id && pending.has(msg.id)) {
+      const p = pending.get(msg.id); pending.delete(msg.id);
+      if (msg.error) p.reject(new Error(msg.error.message)); else p.resolve(msg.result);
+      return;
+    }
+    if (msg.method === 'Runtime.exceptionThrown') {
+      const d = msg.params.exceptionDetails;
+      events.exceptions.push((d.exception && d.exception.description) || d.text);
+    }
+    if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+      events.logs.push(msg.params.args.map((a) => a.value != null ? a.value : (a.description || '')).join(' '));
+    }
+  };
+  const send = (method, params) => new Promise((resolve, reject) => {
+    const mid = ++id; pending.set(mid, { resolve, reject });
+    ws.send(JSON.stringify({ id: mid, method, params: params || {} }));
+  });
+  await send('Runtime.enable');
+  const evaluate = async (expression) => {
+    const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (r.exceptionDetails) throw new Error('eval: ' + ((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text));
+    return r.result.value;
+  };
+  return { ws, send, evaluate, events, close: () => { try { ws.close(); } catch (e) { /* ignore */ } } };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(fn, timeout, label) {
+  const t0 = Date.now();
+  let last;
+  while (Date.now() - t0 < (timeout || 12000)) {
+    try { last = await fn(); if (last) return last; } catch (e) { last = e.message; }
+    await sleep(200);
+  }
+  throw new Error('waitFor timeout: ' + (label || '') + ' (last=' + JSON.stringify(last) + ')');
+}
+
+let pass = 0, fail = 0;
+function ok(cond, name, extra) {
+  if (cond) { pass++; console.log('  ✓ ' + name); }
+  else { fail++; console.log('  ✗ ' + name + (extra !== undefined ? ' → ' + JSON.stringify(extra) : '')); }
+}
+
+let EXT_ID = '';
+
+async function getSW() {
+  const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+  const sw = list.find((t) => t.type === 'service_worker' && t.url.indexOf('service-worker.js') >= 0);
+  if (!sw) return null;
+  if (!sw.webSocketDebuggerUrl) return null;
+  return sw;
+}
+
+async function main() {
+  // 将浏览器下载目录指向临时 Profile，避免测试产物写入用户下载目录
+  fs.mkdirSync(path.join(PROFILE, 'Default'), { recursive: true });
+  fs.mkdirSync(path.join(PROFILE, 'downloads'), { recursive: true });
+  fs.writeFileSync(path.join(PROFILE, 'Default', 'Preferences'), JSON.stringify({ download: { default_directory: path.join(PROFILE, 'downloads'), prompt_for_download: false, directory_upgrade: true } }));
+  await new Promise((res) => server.listen(PORT, '127.0.0.1', res));
+  const tlsServer = await startTlsServer();
+  console.log('Mock servers on http:' + PORT + ' https:' + TLS_PORT);
+
+  const args = [
+    '--headless=new', '--ignore-certificate-errors', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--no-proxy-server', '--window-size=1280,900',
+    '--remote-debugging-port=' + CDP_PORT,
+    '--user-data-dir=' + PROFILE,
+    '--disable-extensions-except=' + ROOT,
+    '--load-extension=' + ROOT,
+    '--host-resolver-rules=MAP mail.google.com 127.0.0.1, MAP www.youtube.com 127.0.0.1, MAP youtube.com 127.0.0.1',
+    '--disable-features=LocalNetworkAccessChecks,PrivateNetworkAccessRespectPreflightResults,BlockInsecurePrivateNetworkRequests',
+    'about:blank'
+  ];
+  const chrome = spawn(CHROME, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  let chromeErr = '';
+  chrome.stderr.on('data', (d) => { chromeErr += d.toString(); });
+
+  try {
+    let swTarget = null;
+    await waitFor(async () => { swTarget = await getSW(); return !!swTarget; }, 25000, 'service worker target');
+    EXT_ID = new URL(swTarget.url).hostname;
+    console.log('Extension ID:', EXT_ID);
+
+    const sw = await connect(swTarget.webSocketDebuggerUrl);
+    const swEval = async (expr) => {
+      try { return await sw.evaluate(expr); }
+      catch (e) {
+        const t = await getSW();
+        if (!t) throw e;
+        return await sw.evaluate(expr);
+      }
+    };
+    const sendToTab = async (urlPart, msg, opts) => swEval(`(async () => {
+      const tabs = await chrome.tabs.query({});
+      const tab = tabs.find(t => t.url && t.url.indexOf(${JSON.stringify(urlPart)}) >= 0);
+      if (!tab) return { error: 'tab not found', urls: tabs.map(t => t.url) };
+      try { return await chrome.tabs.sendMessage(tab.id, ${JSON.stringify(msg)}, ${JSON.stringify(opts || {})}); }
+      catch (e) { return { error: String((e && e.message) || e) }; }
+    })()`);
+    const newPage = async (url) => {
+      const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?` + encodeURIComponent(url), { method: 'PUT' });
+      const t = await res.json();
+      const cdp = await connect(t.webSocketDebuggerUrl);
+      cdp.targetId = t.id;
+      return cdp;
+    };
+    const extUrl = (p) => 'chrome-extension://' + EXT_ID + '/' + p;
+    const US = '\u4e2d\u6587\u4e0d\u5e94\u8be5\u51fa\u73b0'; // 占位避免编码问题
+
+    const allPages = [];
+    const track = (p) => { allPages.push(p); return p; };
+
+    console.log('\n[E2E 1] Service Worker 启动');
+    let v = await swEval('JSON.stringify({ name: chrome.runtime.getManifest().name, fn: typeof translateTexts, def: typeof normalizeEndpoint })');
+    let info = JSON.parse(v);
+    ok(info.fn === 'function' && info.def === 'function', 'SW 加载并注册逻辑函数', info);
+    ok(/鲸译/.test(info.name), '扩展名称正确');
+
+    console.log('\n[E2E 2] 写入测试设置（指向 Mock API）');
+    await swEval(`chrome.storage.local.set({ settings: { apiBase: 'http://127.0.0.1:${PORT}/v1', apiKey: 'sk-e2e', model: 'deepseek-flash', visionModel: '', targetLang: 'zh-CN', pageStyle: 'border', inlineImageMode: 'image', thinking: false, compatMode: false, temperature: 0.2, batchSize: 16 } }).then(() => true)`);
+
+    console.log('\n[E2E 3] 设置页：回填、测试连接');
+    const opt = track(await newPage(extUrl('src/options/options.html')));
+    await waitFor(() => opt.evaluate(`document.getElementById('apiKey') && document.getElementById('apiKey').value === 'sk-e2e'`), 10000, 'options fill');
+    ok(await opt.evaluate(`document.getElementById('targetLang').options.length`) >= 20, '目标语言下拉已填充');
+    ok(await opt.evaluate(`document.getElementById('apiBase').value`) === `http://127.0.0.1:${PORT}/v1`, 'Base URL 回填正确');
+    await opt.evaluate(`document.getElementById('btnTest').click(); true`);
+    await waitFor(() => opt.evaluate(`document.getElementById('testResult').textContent.indexOf('连接成功') >= 0 || document.getElementById('testResult').textContent.indexOf('失败') >= 0`), 12000, 'test result');
+    const testTxt = await opt.evaluate(`document.getElementById('testResult').textContent`);
+    ok(/连接成功/.test(testTxt) && /deepseek-flash/.test(testTxt), '测试连接成功并返回模型名', testTxt);
+    const lastReq = llmRequests[llmRequests.length - 1];
+    ok(lastReq && lastReq.body.model === 'deepseek-flash' && lastReq.body.thinking && lastReq.body.thinking.type === 'disabled', '测试请求携带 deepseek-flash 与 thinking=disabled', lastReq && { model: lastReq.body.model, thinking: lastReq.body.thinking });
+    ok(lastReq && lastReq.url === '/v1/chat/completions', '请求路径为 /v1/chat/completions', lastReq && lastReq.url);
+
+    console.log('\n[E2E 4] 弹窗：状态显示与快速翻译');
+    const pop = track(await newPage(extUrl('src/popup/popup.html')));
+    await waitFor(() => pop.evaluate(`document.getElementById('sModel') && document.getElementById('sModel').textContent.indexOf('deepseek-flash') >= 0`), 8000, 'popup status');
+    ok(await pop.evaluate(`document.getElementById('keyWarn').classList.contains('hidden')`), '配置 Key 后隐藏警告条');
+    await pop.evaluate(`document.getElementById('qInput').value = 'Hello popup translator'; document.getElementById('btnQuick').click(); true`);
+    await waitFor(() => pop.evaluate(`document.getElementById('qResultText').textContent.indexOf('译:Hello popup translator') >= 0`), 12000, 'popup quick translate');
+    ok(true, '弹窗快速翻译返回译文');
+    await pop.evaluate(`document.getElementById('btnCopy').click(); true`).catch(() => {});
+
+    console.log('\n[E2E 5] 网页翻译：整页双语 + 划词 + 恢复');
+    const page = track(await newPage(`http://127.0.0.1:${PORT}/page.html`));
+    await waitFor(() => page.evaluate(`document.readyState === 'complete' && !!document.querySelector('h1')`), 10000, 'page load');
+    await sleep(700);
+    let res = await sendToTab('/page.html', { type: 'HY_CMD', cmd: 'toggle-page' });
+    ok(res && res.ok && res.active === true, 'toggle-page 返回 active=true', res);
+    await waitFor(() => page.evaluate(`document.querySelectorAll('[data-hy="tr"]').length >= 2`), 15000, 'page translations');
+    const trTexts = await page.evaluate(`Array.from(document.querySelectorAll('[data-hy="tr"]')).map(e => e.textContent)`);
+    ok(trTexts.some((t) => t.indexOf('译:Hello World') >= 0), '标题译文已插入', trTexts);
+    ok(trTexts.some((t) => t.indexOf('译:This is a test paragraph') >= 0), '段落译文已插入', trTexts);
+    const styleAttr = await page.evaluate(`document.documentElement.getAttribute('data-hy-style')`);
+    ok(styleAttr === 'border', '译文样式属性 data-hy-style=border', styleAttr);
+
+    // 划词翻译（隔离世界与页面共享 DOM selection，通过后台转发 HY_CMD）
+    await page.evaluate(`(() => { const h = document.querySelector('h1'); const r = document.createRange(); r.selectNodeContents(h); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); return true; })()`);
+    res = await sendToTab('/page.html', { type: 'HY_CMD', cmd: 'translate-selection' });
+    await waitFor(() => page.evaluate(`!!document.querySelector('.hy-card') && document.querySelector('.hy-card').textContent.indexOf('译:Hello World') >= 0`), 10000, 'selection card');
+    ok(true, '划词翻译卡片显示译文');
+    await page.evaluate(`document.querySelector('.hy-card .hy-icon-btn').click(); true`);
+
+    // 恢复
+    res = await sendToTab('/page.html', { type: 'HY_CMD', cmd: 'toggle-page' });
+    ok(res && res.ok && res.active === false, '再次 toggle 恢复原页面', res);
+    await sleep(300);
+    ok(await page.evaluate(`document.querySelectorAll('[data-hy="tr"]').length === 0`), '恢复后译文节点被移除');
+    ok(await page.evaluate(`document.querySelector('h1').textContent === 'Hello World'`), '恢复后原文完整');
+
+    // 动态内容：翻页后新增段落自动翻译
+    res = await sendToTab('/page.html', { type: 'HY_CMD', cmd: 'translate-page' });
+    await waitFor(() => page.evaluate(`document.querySelectorAll('[data-hy="tr"]').length >= 2`), 15000, 'page translations 2');
+    await page.evaluate(`(() => { const p = document.createElement('p'); p.id = 'dyn'; p.textContent = 'Dynamically injected paragraph for observation.'; document.querySelector('article').appendChild(p); return true; })()`);
+    await waitFor(() => page.evaluate(`(() => { const t = document.querySelector('#dyn [data-hy="tr"]'); return t && t.textContent.indexOf('译:Dynamically injected') >= 0; })()`), 15000, 'dynamic translation');
+    ok(true, 'MutationObserver 自动翻译动态新增段落');
+    await sendToTab('/page.html', { type: 'HY_CMD', cmd: 'restore-page' });
+
+    console.log('\n[E2E 6] 页面内图片 / 漫画覆盖翻译');
+    const imgPage = track(await newPage(`http://127.0.0.1:${PORT}/img.html`));
+    await waitFor(() => imgPage.evaluate(`document.readyState === 'complete' && document.getElementById('pic') && document.getElementById('pic').complete && document.getElementById('pic').naturalWidth > 0`), 10000, 'img page');
+    await sleep(600);
+    res = await sendToTab('/img.html', { type: 'HY_CMD', cmd: 'translate-image', srcUrl: `http://127.0.0.1:${PORT}/test.png` });
+    await waitFor(() => imgPage.evaluate(`document.querySelectorAll('.hy-img-layer .hy-img-block').length === 2`), 15000, 'image overlay blocks');
+    let imgTexts = await imgPage.evaluate(`Array.from(document.querySelectorAll('.hy-img-block .hy-img-text')).map(e => e.textContent)`);
+    ok(imgTexts.indexOf('你好（图片）') >= 0 && imgTexts.indexOf('哇！') >= 0, '图片模式译文覆盖层渲染', imgTexts);
+    const layerBox = await imgPage.evaluate(`(() => { const l = document.querySelector('.hy-img-layer'), i = document.getElementById('pic'); const a = l.getBoundingClientRect(), b = i.getBoundingClientRect(); return { dl: Math.round(a.left - b.left), dt: Math.round(a.top - b.top), dw: Math.round(a.width - b.width), dh: Math.round(a.height - b.height) }; })()`);
+    ok(Math.abs(layerBox.dl) <= 1 && Math.abs(layerBox.dt) <= 1 && Math.abs(layerBox.dw) <= 1 && Math.abs(layerBox.dh) <= 1, '覆盖层与图片位置尺寸对齐', layerBox);
+    await imgPage.evaluate(`Array.from(document.querySelectorAll('.hy-img-toolbar .hy-mini-btn')).find(b => b.textContent === '显示原文').click(); true`);
+    ok(await imgPage.evaluate(`document.querySelector('.hy-img-layer').getAttribute('data-view') === 'original'`), '切换为显示原文');
+    await imgPage.evaluate(`Array.from(document.querySelectorAll('.hy-img-toolbar .hy-mini-btn')).find(b => b.textContent === '改按漫画识别').click(); true`);
+    await waitFor(() => imgPage.evaluate(`Array.from(document.querySelectorAll('.hy-img-text')).some(e => e.textContent === '你好，气泡')`), 15000, 'manga mode overlay');
+    ok(await imgPage.evaluate(`document.querySelector('.hy-img-layer .hy-img-tag').textContent === '漫画翻译'`), '切换为漫画模式重译成功');
+    await imgPage.evaluate(`Array.from(document.querySelectorAll('.hy-img-toolbar .hy-mini-btn')).find(b => b.textContent === '关闭').click(); true`);
+    ok(await imgPage.evaluate(`!document.querySelector('.hy-img-layer')`), '关闭覆盖层');
+
+    console.log('\n[E2E 7] 邮件翻译（模拟 Gmail 页面）');
+    const mailPage = track(await newPage(`http://mail.google.com:${PORT}/mail`));
+    await waitFor(() => mailPage.evaluate(`document.readyState === 'complete' && !!document.querySelector('.hy-fab')`), 10000, 'mail fab');
+    ok(true, '邮件页右下角「译邮件」按钮已注入');
+    await mailPage.evaluate(`document.querySelector('.hy-fab').click(); true`);
+    await waitFor(() => mailPage.evaluate(`document.querySelectorAll('[data-hy="mail-tr"]').length >= 2 && document.querySelector('.hy-mail-tr-body').textContent.indexOf('译:') >= 0`), 15000, 'mail translations');
+    const mailCards = await mailPage.evaluate(`Array.from(document.querySelectorAll('[data-hy="mail-tr"]')).map(c => ({ head: c.querySelector('.hy-mail-tr-head span').textContent, body: c.querySelector('.hy-mail-tr-body').textContent }))`);
+    ok(mailCards.length === 2 && mailCards.some((c) => c.head.indexOf('主题') >= 0 && c.body.indexOf('译:Order confirmation') >= 0), '主题与正文均已翻译', mailCards);
+    ok(mailCards.some((c) => c.body.indexOf('译:Dear customer') >= 0), '正文译文卡片内容正确', mailCards);
+    await mailPage.evaluate(`document.querySelector('.hy-fab').click(); true`);
+    await sleep(300);
+    ok(await mailPage.evaluate(`document.querySelectorAll('[data-hy="mail-tr"]').length === 0`), '收起译文移除全部卡片');
+    ok(await mailPage.evaluate(`document.querySelector('.hy-fab-label').textContent === '译邮件'`), '按钮恢复为「译邮件」');
+
+    console.log('\n[E2E 8] YouTube 双语字幕面板：轨道、下载、实时覆盖');
+    const yt = track(await newPage(`http://www.youtube.com:${PORT}/watch?v=vid123`));
+    await waitFor(() => yt.evaluate(`document.readyState === 'complete' && !!document.getElementById('movie_player')`), 10000, 'yt load');
+    await sleep(800);
+    res = await sendToTab('www.youtube.com', { type: 'HY_CMD', cmd: 'open-yt-panel' });
+    ok(res && res.ok, '打开字幕面板消息成功', res);
+    await waitFor(() => yt.evaluate(`!!document.querySelector('.hy-yt-panel') && document.querySelectorAll('.hy-yt-panel select')[0].options.length === 2`), 12000, 'yt tracks');
+    const trackOpts = await yt.evaluate(`Array.from(document.querySelectorAll('.hy-yt-panel select')[0].options).map(o => o.textContent)`);
+    ok(trackOpts[0].indexOf('English') >= 0 && trackOpts[1].indexOf('自动生成') >= 0, '字幕轨道读取并展示', trackOpts);
+    await yt.evaluate(`document.querySelector('.hy-yt-panel .hy-yt-btn.primary').click(); true`);
+    await waitFor(() => yt.evaluate(`document.querySelector('.hy-yt-status').textContent.indexOf('已开始下载') >= 0 || document.querySelector('.hy-yt-status').textContent.indexOf('失败') >= 0`), 20000, 'yt download');
+    const ytStatus = await yt.evaluate(`document.querySelector('.hy-yt-status').textContent`);
+    ok(/已开始下载/.test(ytStatus) && /bilingual\.srt/.test(ytStatus), '双语 SRT 生成并触发下载', ytStatus);
+    // 校验字幕场景提示词（场景说明位于 system 消息中）
+    const subPrompt = llmRequests.some((r) => { const sys = r.body.messages[0] && r.body.messages[0].content; return typeof sys === 'string' && sys.indexOf('视频字幕条目') >= 0; });
+    ok(subPrompt, '字幕翻译使用 subtitle 场景提示词');
+    const dlFiles = JSON.parse(await swEval("chrome.downloads.search({ limit: 10 }).then(a => JSON.stringify(a.map(x => x.filename)))"));
+    ok(dlFiles.some((f) => /Mock Video\.en-zh-CN\.bilingual( \(\d+\))?\.srt$/.test(f)), '下载文件名包含标题/语言/字幕类型并保存为 .srt', dlFiles);
+    ok(dlFiles.every((f) => f.indexOf(PROFILE) >= 0), '下载文件位于测试 Profile 的下载目录（不污染用户目录）', dlFiles);
+
+    // 实时双语覆盖
+    await yt.evaluate(`document.querySelector('.hy-yt-toggle input').click(); true`);
+    await waitFor(() => yt.evaluate(`!!document.querySelector('#movie_player .hy-yt-overlay') && document.querySelector('.hy-yt-tr').classList.contains('show')`), 12000, 'yt overlay');
+    const ovTexts = await yt.evaluate(`({ o: document.querySelector('.hy-yt-orig').textContent, t: document.querySelector('.hy-yt-tr').textContent })`);
+    ok(ovTexts.o === 'Hello world' && ovTexts.t === '译:Hello world', '实时双语字幕覆盖显示首条字幕与译文', ovTexts);
+
+    console.log('\n[E2E 9] PDF 翻译工作台：加载、提取、翻译、覆盖、原文切换');
+    const pdf = track(await newPage(extUrl('src/pages/pdf.html') + '?url=' + encodeURIComponent(`http://127.0.0.1:${PORT}/test.pdf`)));
+    await waitFor(() => pdf.evaluate(`typeof pdfjsLib === 'object'`), 10000, 'pdfjs loaded');
+    await waitFor(() => pdf.evaluate(`document.querySelectorAll('.pdf-page').length === 1 && document.getElementById('btnTranslate').disabled === false`), 20000, 'pdf pages built');
+    ok(true, 'PDF 加载并构建页面');
+    await waitFor(() => pdf.evaluate(`(() => { const c = document.querySelector('.pdf-page canvas'); return c && c.width > 100; })()`), 15000, 'pdf canvas render');
+    ok(true, 'pdf.js 渲染 canvas 成功');
+    await pdf.evaluate(`document.getElementById('btnTranslate').click(); true`);
+    await waitFor(() => pdf.evaluate(`document.querySelectorAll('.pdf-block').length >= 2 || /失败/.test(document.getElementById('toast').textContent)`), 25000, 'pdf translated');
+    const pdfBlocks = await pdf.evaluate(`Array.from(document.querySelectorAll('.pdf-block')).map(e => ({ t: e.textContent, l: e.style.left, w: e.style.width, fs: e.style.fontSize }))`);
+    ok(pdfBlocks.length === 2, 'PDF 提取出 2 个段落并生成覆盖块', pdfBlocks);
+    ok(pdfBlocks.some((b) => b.t.indexOf('译:Hello PDF World') >= 0), '标题段译文正确', pdfBlocks);
+    ok(pdfBlocks.some((b) => /译:This is the second paragraph/.test(b.t)), '正文段译文正确（多行合并为段）', pdfBlocks);
+    ok(pdfBlocks.every((b) => parseFloat(b.l) >= 0 && parseFloat(b.w) > 10 && parseFloat(b.fs) >= 5), '覆盖块定位与字号已计算', pdfBlocks);
+    await pdf.evaluate(`document.getElementById('btnViewOrig').click(); true`);
+    ok(await pdf.evaluate(`document.body.classList.contains('view-orig')`), '切换「原文」隐藏译文覆盖');
+    await pdf.evaluate(`document.getElementById('btnViewTr').click(); true`);
+    ok(await pdf.evaluate(`!document.body.classList.contains('view-orig')`), '切换「译文」恢复覆盖');
+    await pdf.evaluate(`document.getElementById('btnZoomIn').click(); true`);
+    await sleep(400);
+    ok(await pdf.evaluate(`document.getElementById('zoomLabel').textContent === '165%'`), '放大后缩放标签更新为 165%', await pdf.evaluate(`document.getElementById('zoomLabel').textContent`));
+
+    console.log('\n[E2E 10] 图片 / 漫画工作台：网址加载、图片模式、漫画模式、导出');
+    const img = track(await newPage(extUrl('src/pages/image.html') + '?url=' + encodeURIComponent(`http://127.0.0.1:${PORT}/test.png`)));
+    await waitFor(() => img.evaluate(`!document.getElementById('workspace').classList.contains('hidden') && document.getElementById('previewImg').naturalWidth > 0`), 15000, 'studio image load');
+    ok(true, '图片工作台通过网址加载图片');
+    ok(await img.evaluate(`document.getElementById('btnTranslate').disabled === false`), '加载后翻译按钮可用');
+    await img.evaluate(`document.getElementById('btnTranslate').click(); true`);
+    await waitFor(() => img.evaluate(`document.querySelectorAll('.st-block').length === 2 || /失败/.test(document.getElementById('toast').textContent)`), 18000, 'studio translated');
+    let stTexts = await img.evaluate(`Array.from(document.querySelectorAll('.st-block .st-text')).map(e => e.textContent)`);
+    ok(stTexts.indexOf('你好（图片）') >= 0 && stTexts.indexOf('哇！') >= 0, '图片模式译文块渲染', stTexts);
+    ok(await img.evaluate(`document.getElementById('btnExport').disabled === false && document.getElementById('btnCopy').disabled === false`), '翻译后导出/复制按钮启用');
+    await img.evaluate(`document.querySelectorAll('#modeGroup .seg')[1].click(); true`);
+    await img.evaluate(`document.getElementById('btnTranslate').click(); true`);
+    await waitFor(() => img.evaluate(`Array.from(document.querySelectorAll('.st-text')).some(e => e.textContent === '你好，气泡')`), 18000, 'studio manga result');
+    ok(true, '漫画模式重译成功');
+    await img.evaluate(`document.getElementById('btnView').click(); true`);
+    ok(await img.evaluate(`document.getElementById('imgWrap').getAttribute('data-view') === 'orig'`), '切换显示原文');
+    await img.evaluate(`document.getElementById('btnExport').click(); true`);
+    await waitFor(() => img.evaluate(`document.getElementById('toast').textContent.indexOf('已导出') >= 0 || document.getElementById('toast').textContent.indexOf('失败') >= 0`), 8000, 'export toast');
+    const expToast = await img.evaluate(`document.getElementById('toast').textContent`);
+    ok(/已导出译文图片/.test(expToast), '导出译文 PNG 成功', expToast);
+
+    console.log('\n[E2E 11] 控制台异常检查');
+    let exCount = 0;
+    for (const p of allPages) {
+      const real = p.events.exceptions.filter((e) => !/ResizeObserver|Extension context invalidated/i.test(e));
+      if (real.length) { exCount += real.length; console.log('   页面异常:', real.slice(0, 4)); }
+      for (const l of p.events.logs) {
+        if (/pdf|worker|font|Failed to load/i.test(l) && !/favicon/i.test(l)) console.log('   页面 error 日志:', l.slice(0, 200));
+      }
+    }
+    ok(exCount === 0, '所有测试页面无未捕获 JS 异常', exCount);
+    const swExceptions = sw.events.exceptions.filter((e) => !/Extension context invalidated/i.test(e));
+    if (swExceptions.length) console.log('   SW 异常:', swExceptions.slice(0, 5));
+    ok(swExceptions.length === 0, 'Service Worker 无未捕获异常', swExceptions);
+
+    console.log('\nLLM 请求总数（Mock）：', llmRequests.length);
+  } finally {
+    try { chrome.kill(); } catch (e) { /* ignore */ }
+    server.close();
+    try { tlsServer.close(); } catch (e) { /* ignore */ }
+    try { fs.rmSync(PROFILE, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+  }
+}
+
+main().then(() => {
+  console.log('\n===== E2E 结果：通过 ' + pass + ' 项，失败 ' + fail + ' 项 =====');
+  process.exit(fail ? 1 : 0);
+}).catch((e) => {
+  console.error('\nE2E 运行异常：', e && e.stack || e);
+  process.exit(1);
+});

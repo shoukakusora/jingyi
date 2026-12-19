@@ -1,0 +1,239 @@
+/* 鲸译 · 弹窗逻辑 */
+(function () {
+  'use strict';
+  const DEFAULTS = self.HY_DEFAULTS;
+  const LANGS = self.HY_LANGS;
+  const langName = self.HY_LANG_NAME;
+
+  const $ = (id) => document.getElementById(id);
+  const els = {
+    btnOptions: $('btnOptions'), keyWarn: $('keyWarn'), btnGoOptions: $('btnGoOptions'),
+    sModel: $('sModel'), sLang: $('sLang'),
+    btnPage: $('btnPage'), pageTitle: $('pageTitle'), pageHint: $('pageHint'),
+    btnPdf: $('btnPdf'), pdfHint: $('pdfHint'),
+    btnImage: $('btnImage'),
+    btnYt: $('btnYt'), ytHint: $('ytHint'),
+    btnMail: $('btnMail'), mailHint: $('mailHint'),
+    qInput: $('qInput'), btnQuick: $('btnQuick'), qMeta: $('qMeta'), qResult: $('qResult'), qResultText: $('qResultText'), btnCopy: $('btnCopy'),
+    ver: $('ver'), toast: $('toast')
+  };
+
+  const MAIL_HOSTS = ['mail.google.com', 'outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'mail.qq.com', 'exmail.qq.com', 'mail.163.com', 'mail.126.com'];
+
+  let tab = null;
+  let settings = Object.assign({}, DEFAULTS);
+  let pageActive = false;
+  let toastTimer = 0;
+  let lastResult = '';
+
+  function toast(msg, type) {
+    els.toast.textContent = String(msg);
+    els.toast.className = 'toast show' + (type ? ' ' + type : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { els.toast.classList.remove('show'); }, 3200);
+  }
+
+  function hostOf(url) {
+    try { return new URL(url).hostname.toLowerCase(); } catch (e) { return ''; }
+  }
+  function isYoutube(url) { return /^https?:\/\/([a-z0-9-]+\.)?youtube\.com\//i.test(url || ''); }
+  function isMail(url) { return MAIL_HOSTS.includes(hostOf(url)); }
+  function isPdf(url) { return /^https?:\/\/[^#?]+\.pdf(\?|#|$)/i.test(url || '') || /^file:\/\/.*\.pdf$/i.test(url || ''); }
+  function isSupported(url) { return /^(https?|file|ftp):/i.test(url || ''); }
+
+  /* ---------- 与标签页通信（含按需重新注入内容脚本） ---------- */
+  async function sendToTab(msg, injectFiles) {
+    if (!tab || tab.id == null) throw new Error('未找到当前标签页');
+    try {
+      return await chrome.tabs.sendMessage(tab.id, msg);
+    } catch (e) {
+      const files = injectFiles || ['src/shared/defaults.js', 'src/content/ui.js', 'src/content/webpage.js', 'src/content/image.js'];
+      await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files });
+      return await chrome.tabs.sendMessage(tab.id, msg);
+    }
+  }
+
+  /* ---------- 渲染 ---------- */
+  function renderSettings() {
+    const hasKey = !!(settings.apiKey && settings.apiKey.trim());
+    els.keyWarn.classList.toggle('hidden', hasKey);
+    els.sModel.textContent = (settings.model || DEFAULTS.model) + (settings.compatMode ? ' · 兼容模式' : (settings.thinking ? ' · 深度思考' : ''));
+    els.sLang.textContent = langName(settings.targetLang || DEFAULTS.targetLang) + '（' + (settings.targetLang || DEFAULTS.targetLang) + '）';
+  }
+
+  function renderPageBtn() {
+    els.btnPage.classList.toggle('active', pageActive);
+    els.pageTitle.textContent = pageActive ? '恢复原页面' : '翻译当前页面';
+    els.pageHint.textContent = pageActive ? '已开启双语对照 · 点击恢复原文' : '双语对照 · 划词即可翻译';
+  }
+
+  function renderTabActions() {
+    const url = (tab && tab.url) || '';
+    const supported = isSupported(url);
+    const hasKey = !!(settings.apiKey && settings.apiKey.trim());
+
+    if (!supported) {
+      els.btnPage.disabled = true;
+      els.pageTitle.textContent = '当前页面不支持翻译';
+      els.pageHint.textContent = '浏览器内置页面 / 扩展商店无法注入脚本';
+    } else {
+      els.btnPage.disabled = false;
+      renderPageBtn();
+    }
+
+    if (isPdf(url)) {
+      els.btnPdf.disabled = false;
+      els.pdfHint.textContent = '翻译当前 PDF 标签页';
+    } else {
+      els.btnPdf.disabled = false;
+      els.pdfHint.textContent = '打开 PDF 工作台（本地/网址）';
+    }
+
+    if (isYoutube(url)) {
+      els.btnYt.disabled = false;
+      els.ytHint.textContent = '打开面板 · SRT/VTT · 实时覆盖';
+    } else {
+      els.btnYt.disabled = true;
+      els.ytHint.textContent = '仅 YouTube 页面可用';
+    }
+
+    if (isMail(url)) {
+      els.btnMail.disabled = false;
+      els.mailHint.textContent = '主题与正文 · 可随时收起';
+    } else {
+      els.btnMail.disabled = true;
+      els.mailHint.textContent = '支持 Gmail / Outlook / QQ / 网易';
+    }
+    if (!hasKey) {
+      // 仍允许点击（内容脚本会提示去设置），但给出明显提示
+      els.keyWarn.classList.remove('hidden');
+    }
+  }
+
+  /* ---------- 加载 ---------- */
+  async function load() {
+    const { settings: saved } = await chrome.storage.local.get('settings');
+    settings = Object.assign({}, DEFAULTS, saved || {});
+    renderSettings();
+
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    tab = tabs && tabs[0] ? tabs[0] : null;
+    renderTabActions();
+
+    if (tab && isSupported(tab.url)) {
+      try {
+        const res = await sendToTab({ type: 'HY_CMD', cmd: 'get-page-state' });
+        pageActive = !!(res && res.ok && res.active);
+      } catch (e) { pageActive = false; }
+      renderPageBtn();
+    }
+  }
+
+  /* ---------- 事件 ---------- */
+  els.btnOptions.addEventListener('click', () => chrome.runtime.openOptionsPage());
+  els.btnGoOptions.addEventListener('click', () => chrome.runtime.openOptionsPage());
+
+  els.btnPage.addEventListener('click', async () => {
+    if (!tab || !isSupported(tab.url)) { toast('当前页面不支持翻译', 'err'); return; }
+    els.btnPage.disabled = true;
+    try {
+      const res = await sendToTab({ type: 'HY_CMD', cmd: 'toggle-page' });
+      if (res && res.ok) {
+        pageActive = !!res.active;
+        renderPageBtn();
+        toast(pageActive ? '已开始翻译，页面右下角显示进度' : '已恢复原页面', pageActive ? 'ok' : '');
+      } else {
+        toast((res && res.error) || '操作失败，请刷新页面后重试', 'err');
+      }
+    } catch (e) {
+      toast('无法在此页面运行：' + ((e && e.message) || e), 'err');
+    } finally {
+      if (isSupported(tab.url)) els.btnPage.disabled = false;
+    }
+  });
+
+  els.btnPdf.addEventListener('click', async () => {
+    const url = tab && isPdf(tab.url) ? tab.url : '';
+    await chrome.runtime.sendMessage({ type: 'HY_OPEN', page: 'pdf', url });
+    window.close();
+  });
+
+  els.btnImage.addEventListener('click', async () => {
+    await chrome.runtime.sendMessage({ type: 'HY_OPEN', page: 'image' });
+    window.close();
+  });
+
+  els.btnYt.addEventListener('click', async () => {
+    if (!tab || !isYoutube(tab.url)) { toast('请在 YouTube 视频页使用', 'err'); return; }
+    els.btnYt.disabled = true;
+    try {
+      const res = await sendToTab({ type: 'HY_CMD', cmd: 'open-yt-panel' }, ['src/shared/defaults.js', 'src/content/ui.js', 'src/content/youtube.js']);
+      if (res && res.ok) { toast('已打开字幕面板（页面右侧）', 'ok'); window.close(); }
+      else toast((res && res.error) || '打开失败，请刷新页面后重试', 'err');
+    } catch (e) {
+      toast('无法在此页面运行：' + ((e && e.message) || e), 'err');
+    } finally { els.btnYt.disabled = false; }
+  });
+
+  els.btnMail.addEventListener('click', async () => {
+    if (!tab || !isMail(tab.url)) { toast('仅支持已列出的邮箱站点', 'err'); return; }
+    els.btnMail.disabled = true;
+    try {
+      const res = await sendToTab({ type: 'HY_CMD', cmd: 'translate-mail' }, ['src/shared/defaults.js', 'src/content/ui.js', 'src/content/mail.js']);
+      if (res && res.ok) { toast('已开始翻译本页邮件', 'ok'); window.close(); }
+      else toast((res && res.error) || '操作失败，请刷新页面后重试', 'err');
+    } catch (e) {
+      toast('无法在此页面运行：' + ((e && e.message) || e), 'err');
+    } finally { els.btnMail.disabled = false; }
+  });
+
+  async function quickTranslate() {
+    const text = els.qInput.value.trim();
+    if (!text) { toast('请输入要翻译的文字', 'err'); return; }
+    if (!settings.apiKey || !settings.apiKey.trim()) {
+      toast('尚未配置 API Key，请先点击右上角设置', 'err');
+      return;
+    }
+    els.btnQuick.disabled = true;
+    els.btnQuick.textContent = '翻译中…';
+    els.qResult.classList.remove('hidden');
+    els.qResultText.className = 'q-result-text loading';
+    els.qResultText.textContent = '正在请求 DeepSeek V4.1 Flash…';
+    els.btnCopy.style.display = 'none';
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'HY_TRANSLATE', texts: [text], scene: 'selection', to: settings.targetLang || DEFAULTS.targetLang });
+      if (!res || !res.ok) throw new Error((res && res.error) || '翻译失败');
+      const out = (res.results && res.results[0]) || '';
+      lastResult = out;
+      els.qResultText.className = 'q-result-text';
+      els.qResultText.textContent = out;
+      els.btnCopy.style.display = '';
+    } catch (e) {
+      els.qResultText.className = 'q-result-text error';
+      els.qResultText.textContent = '翻译失败：' + ((e && e.message) || e);
+      els.btnCopy.style.display = 'none';
+    } finally {
+      els.btnQuick.disabled = false;
+      els.btnQuick.textContent = '翻译';
+    }
+  }
+
+  els.btnQuick.addEventListener('click', quickTranslate);
+  els.qInput.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); quickTranslate(); }
+  });
+  els.qInput.addEventListener('input', () => {
+    els.qMeta.textContent = els.qInput.value.trim() ? (els.qInput.value.trim().length + ' 字符') : '';
+  });
+  els.btnCopy.addEventListener('click', async () => {
+    if (!lastResult) return;
+    try { await navigator.clipboard.writeText(lastResult); toast('已复制译文', 'ok'); }
+    catch (e) { toast('复制失败', 'err'); }
+  });
+
+  try { els.ver.textContent = 'v' + chrome.runtime.getManifest().version; } catch (e) { /* ignore */ }
+
+  load().catch((e) => {
+    toast('初始化失败：' + ((e && e.message) || e), 'err');
+  });
+})();
