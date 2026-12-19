@@ -110,7 +110,7 @@
     if (!s) return;
     if (!s.apiKey) { setTest('请先填写 API Key', 'err'); return; }
     els.btnTest.disabled = true;
-    setTest('正在请求模型…（首次冷启动可能需要数秒）', '');
+    setTest(s.thinking ? '正在请求模型…（深度思考模式可能需要更久）' : '正在请求模型…（首次冷启动可能需要数秒）', '');
     try {
       const res = await chrome.runtime.sendMessage({ type: 'HY_TEST' });
       if (!res || !res.ok) {

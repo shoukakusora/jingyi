@@ -71,7 +71,7 @@
           <input id="thinking" type="checkbox">
           <div>
             <div class="sw-t">开启深度思考模式</div>
-            <div class="sw-d">更慢、消耗更多 token；通常翻译任务不需要。默认关闭（请求体 <code>thinking.type = disabled</code>）。</div>
+            <div class="sw-d">更慢、消耗更多 token；通常翻译任务不需要。开启后自动省略 <code>max_tokens</code> 与 <code>temperature</code>，避免思维链挤占最终回复预算（默认 <code>thinking.type = disabled</code>）。</div>
           </div>
         </label>
         <label class="switch">

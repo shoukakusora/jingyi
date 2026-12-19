@@ -69,9 +69,17 @@ const server = http.createServer((req, res) => {
       try {
         const body = JSON.parse(raw);
         llmRequests.push({ url: req.url, body });
+        const thinking = body.thinking && body.thinking.type === 'enabled';
+        const reasoningTruncated = thinking && Number.isFinite(Number(body.max_tokens)) && Number(body.max_tokens) < 1024;
         setTimeout(() => send(200, 'application/json', JSON.stringify({
           id: 'mock', object: 'chat.completion', model: body.model,
-          choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(mockLLM(body)) }, finish_reason: 'stop' }]
+          choices: [{
+            index: 0,
+            message: reasoningTruncated
+              ? { role: 'assistant', content: null, reasoning_content: '正在深度思考，但输出预算已被思维链占满……' }
+              : { role: 'assistant', content: JSON.stringify(mockLLM(body)) },
+            finish_reason: reasoningTruncated ? 'length' : 'stop'
+          }]
         })), mockDelay);
       } catch (e) {
         send(400, 'application/json', JSON.stringify({ error: { message: 'bad json' } }));
@@ -268,6 +276,17 @@ async function main() {
     const lastReq = llmRequests[llmRequests.length - 1];
     ok(lastReq && lastReq.body.model === 'deepseek-flash' && lastReq.body.thinking && lastReq.body.thinking.type === 'disabled', '测试请求携带 deepseek-flash 与 thinking=disabled', lastReq && { model: lastReq.body.model, thinking: lastReq.body.thinking });
     ok(lastReq && lastReq.url === '/v1/chat/completions', '请求路径为 /v1/chat/completions', lastReq && lastReq.url);
+
+    console.log('\n[E2E 3b] 设置页：深度思考模式下测试连接');
+    await opt.evaluate(`document.getElementById('testResult').textContent = ''; document.getElementById('thinking').checked = true; document.getElementById('btnTest').click(); true`);
+    await waitFor(() => opt.evaluate(`document.getElementById('testResult').textContent.indexOf('连接成功') >= 0 || document.getElementById('testResult').textContent.indexOf('失败') >= 0`), 20000, 'thinking test result');
+    const thinkTxt = await opt.evaluate(`document.getElementById('testResult').textContent`);
+    ok(/连接成功/.test(thinkTxt), '勾选深度思考后测试连接成功', thinkTxt);
+    const thinkReq = llmRequests[llmRequests.length - 1];
+    ok(thinkReq && thinkReq.body.thinking && thinkReq.body.thinking.type === 'enabled', '深度思考测试请求携带 thinking=enabled', thinkReq && thinkReq.body.thinking);
+    ok(thinkReq && !('max_tokens' in thinkReq.body) && !('temperature' in thinkReq.body), '深度思考测试请求省略 max_tokens 与 temperature', thinkReq && { max_tokens: thinkReq.body.max_tokens, temperature: thinkReq.body.temperature });
+    await opt.evaluate(`document.getElementById('testResult').textContent = ''; document.getElementById('thinking').checked = false; document.getElementById('btnTest').click(); true`);
+    await waitFor(() => opt.evaluate(`document.getElementById('testResult').textContent.indexOf('连接成功') >= 0 || document.getElementById('testResult').textContent.indexOf('失败') >= 0`), 12000, 'thinking test reset');
 
     console.log('\n[E2E 4] 弹窗：状态显示与快速翻译');
     const pop = track(await newPage(extUrl('src/popup/popup.html')));

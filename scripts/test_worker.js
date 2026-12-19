@@ -101,7 +101,39 @@ function eq(a, b, name) { ok(a === b, name, a === b ? undefined : { got: a, want
   eq(fetchCalls[0].init.headers.Authorization, 'Bearer sk-test', 'Authorization 头正确');
   eq(fetchCalls[0].body.model, 'deepseek-flash', '请求体 model = deepseek-flash');
   eq(JSON.stringify(fetchCalls[0].body.thinking), '{"type":"disabled"}', '默认关闭思考模式 thinking.type=disabled');
+  eq(fetchCalls[0].body.max_tokens, 16, '非思考模式仍携带 max_tokens');
   ok(!('response_format' in fetchCalls[0].body), '未发送 response_format（降低网关兼容风险）');
+
+  console.log('\n[1b] 深度思考：思维链不应挤占回复 / 译文预算');
+  store.settings.thinking = true;
+  setFetch(async (url, init) => {
+    const b = JSON.parse(init.body);
+    if (b.thinking && b.thinking.type === 'enabled' && b.max_tokens != null) {
+      return resp({ choices: [{ finish_reason: 'length', message: { role: 'assistant', content: null, reasoning_content: '思考中，尚未给出最终回复……' } }] });
+    }
+    return resp({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '正常', reasoning_content: '思考完成' } }] });
+  });
+  r = await send({ type: 'HY_TEST' });
+  ok(r.ok && r.reply === '正常', '深度思考下测试连接成功', r);
+  let tb = fetchCalls[0].body;
+  eq(JSON.stringify(tb.thinking), '{"type":"enabled"}', '深度思考请求 thinking.type=enabled');
+  ok(!('max_tokens' in tb), '深度思考请求不发送会截断思维链的 max_tokens');
+  ok(!('temperature' in tb), '深度思考请求不发送 temperature');
+
+  setFetch(async (url, init) => {
+    const b = JSON.parse(init.body);
+    const items = JSON.parse(b.messages[1].content).items;
+    return resp({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ items: items.map((it) => ({ i: it.i, t: '深思译:' + it.t })) }), reasoning_content: '先分析再翻译' } }] });
+  });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Deep thinking source'], scene: 'thinking-mode', to: 'zh-CN' });
+  tb = fetchCalls[0].body;
+  ok(r.ok && r.results[0] === '深思译:Deep thinking source', '深度思考下翻译成功', r);
+  ok(!('max_tokens' in tb) && !('temperature' in tb), '深度思考翻译请求省略 max_tokens 与 temperature', { max_tokens: tb.max_tokens, temperature: tb.temperature });
+
+  setFetch(async () => resp({ choices: [{ finish_reason: 'length', message: { role: 'assistant', content: null, reasoning_content: '只输出了思维链' } }] }));
+  r = await send({ type: 'HY_TEST' });
+  ok(!r.ok && /思考/.test(r.error), '仅返回思维链时给出可读错误', r);
+  store.settings.thinking = false;
 
   console.log('\n[2] HY_TRANSLATE：批量、去重、缓存、空文本');
   let serverCalls = 0;
@@ -201,6 +233,17 @@ function eq(a, b, name) { ok(a === b, name, a === b ? undefined : { got: a, want
   r = await send({ type: 'HY_VISION', imageUrl: 'data:image/jpeg;base64,BBBB', mode: 'image' });
   ok(r.ok && r.blocks.length === 0, 'image 模式空结果正常返回');
   store.settings.visionModel = '';
+
+  store.settings.thinking = true;
+  setFetch(async (url, init) => {
+    const b = JSON.parse(init.body);
+    ok(b.thinking && b.thinking.type === 'enabled', '视觉请求在深度思考下 thinking=enabled');
+    ok(!('max_tokens' in b) && !('temperature' in b), '视觉请求在深度思考下省略 max_tokens 与 temperature', { max_tokens: b.max_tokens, temperature: b.temperature });
+    return resp({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '{"blocks":[]}' } }] });
+  });
+  r = await send({ type: 'HY_VISION', image: 'data:image/png;base64,AAAA', mode: 'image' });
+  ok(r.ok, '深度思考下视觉识别成功', r);
+  store.settings.thinking = false;
 
   console.log('\n[7] 图片 URL 抓取');
   setFetch(async () => resp('PNGDATA', 200, 'image/png'));

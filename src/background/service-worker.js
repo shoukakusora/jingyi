@@ -128,6 +128,8 @@ function mapHttpError(status, detail) {
 /**
  * 调用 OpenAI 兼容的 Chat Completions 接口（DeepSeek 官方格式）。
  * 特性：429/5xx/网络错误退避重试；400 且提示 thinking 字段不被支持时自动去掉该字段重试。
+ * 深度思考：思维链 token 也计入 max_tokens。思考模式下不发送 max_tokens / temperature，
+ * 交由 API 使用默认思考预算（DeepSeek 默认 64K），避免过小的上限截断思维链、导致最终回复为空。
  */
 async function callLLM({ messages, model, maxTokens, temperature, timeoutMs }) {
   const s = await getSettings();
@@ -139,14 +141,17 @@ async function callLLM({ messages, model, maxTokens, temperature, timeoutMs }) {
   }
   const url = normalizeEndpoint(s.apiBase);
   const useModel = (model || s.model || DEFAULTS.model).trim();
+  const thinkingOn = !!(s.thinking && !s.compatMode);
   const body = {
     model: useModel,
     messages,
-    stream: false,
-    max_tokens: maxTokens || 4096
+    stream: false
   };
-  const temp = temperature == null ? Number(s.temperature) : temperature;
-  if (Number.isFinite(temp)) body.temperature = temp;
+  if (!thinkingOn) {
+    body.max_tokens = maxTokens || 4096;
+    const temp = temperature == null ? Number(s.temperature) : temperature;
+    if (Number.isFinite(temp)) body.temperature = temp;
+  }
   if (!s.compatMode) body.thinking = s.thinking ? { type: 'enabled' } : { type: 'disabled' };
 
   const retryable = new Set([408, 409, 429, 500, 502, 503, 504]);
@@ -189,11 +194,18 @@ async function callLLM({ messages, model, maxTokens, temperature, timeoutMs }) {
       }
 
       const choice = data && data.choices && data.choices[0];
-      let content = choice && choice.message && choice.message.content;
+      const message = choice && choice.message;
+      let content = message && message.content;
       if (Array.isArray(content)) content = content.map((p) => typeof p === 'string' ? p : (p && p.text) || '').join('');
       if (typeof content !== 'string' || !content.trim()) {
         if (choice && choice.finish_reason === 'content_filter') {
           throw new AppError('FILTERED', '内容被模型安全策略拦截，请调整内容后重试。', 400);
+        }
+        if (choice && choice.finish_reason === 'length') {
+          const hasReasoning = !!(message && typeof message.reasoning_content === 'string' && message.reasoning_content.trim());
+          throw new AppError('BAD_OUTPUT', hasReasoning
+            ? '模型在思考阶段达到了输出长度上限，未生成最终答案。请关闭深度思考模式后重试。'
+            : '模型输出达到长度上限，未生成完整内容。请缩短输入后重试。', 502);
         }
         throw new AppError('EMPTY', '模型返回为空，请重试。', 502);
       }
@@ -327,7 +339,7 @@ async function translateChunk(chunk, ctx) {
     messages,
     model: s.model,
     maxTokens,
-    temperature: s.thinking ? undefined : Number(s.temperature),
+    temperature: Number(s.temperature),
     timeoutMs: 120000
   });
   const out = parseTranslation(content, chunk.length);
