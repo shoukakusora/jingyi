@@ -11,7 +11,8 @@
   const MAX_QUEUE = 3;
   const SILENCE_RMS = 0.0012;
   const FATAL_ASR = new Set(['NO_API_KEY', 'AUTH', 'BALANCE', 'BAD_CONFIG', 'FORBIDDEN', 'NOT_FOUND']);
-  const FATAL_TR = new Set(['NO_API_KEY', 'AUTH', 'BALANCE', 'BAD_CONFIG', 'FORBIDDEN']);
+  const FATAL_TR = new Set(['NO_API_KEY', 'AUTH', 'BALANCE', 'BAD_CONFIG', 'FORBIDDEN', 'GOOGLE_NO_KEY', 'GOOGLE_AUTH', 'GOOGLE_FORBIDDEN', 'GOOGLE_RATE_LIMIT', 'GOOGLE_BAD_REQUEST', 'GOOGLE_BLOCKED', 'GOOGLE_BAD_OUTPUT']);
+  const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'google-official' || v === 'google-web') ? v : 'ai');
 
   const CSS = `
   .hy-vasr-bar{position:fixed;left:16px;bottom:16px;z-index:2147483645;display:flex;align-items:center;gap:9px;max-width:min(460px,calc(100vw - 32px));padding:7px 8px 7px 12px;border-radius:10px;background:rgba(15,23,42,.92);color:#f8fafc;font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;box-shadow:0 8px 24px rgba(15,23,42,.35);backdrop-filter:blur(6px);pointer-events:auto}
@@ -30,7 +31,7 @@
     active: false, starting: false, gen: 0, drainingGen: 0,
     video: null, stream: null, ctx: null, source: null, processor: null,
     blocks: [], sampleCount: 0, chunkSamples: 96000,
-    queue: [], targetLang: 'zh-CN', shown: 0, dropped: 0,
+    queue: [], targetLang: 'zh-CN', engine: 'ai', shown: 0, dropped: 0,
     track: null, cue: null, bar: null, statusEl: null,
     gestureAttached: false, ytVideoId: ''
   };
@@ -252,7 +253,7 @@
             setStatus('未检测到语音，继续识别中…', 'ok');
             continue;
           }
-          const trRes = await HY.send({ type: 'HY_TRANSLATE', texts: [text], scene: 'subtitle', to: S.targetLang });
+          const trRes = await HY.send({ type: 'HY_TRANSLATE', texts: [text], scene: 'subtitle', to: S.targetLang, engine: S.engine });
           if (!S.active || S.gen !== gen) return;
           if (!trRes || !trRes.ok) {
             if (trRes && FATAL_TR.has(trRes.code)) {
@@ -401,6 +402,10 @@
         throw new Error('WorkBuddy 本机桥接暂不支持语音识别；请在设置中切换到 DeepSeek 官方 API 后再使用视频音轨识别。');
       }
       if (!settings.apiKey || !String(settings.apiKey).trim()) throw new Error('尚未配置 API Key：请在插件设置中填写 DeepSeek API Key。');
+      const subtitleEngine = normalizeSubtitleEngine(settings.subtitleEngine);
+      if (subtitleEngine === 'google-official' && !String(settings.googleApiKey || '').trim()) {
+        throw new Error('已选择 Google 官方字幕翻译，但尚未填写 Google Cloud Translation API Key；请在设置 →「视频字幕翻译引擎」中填写，或改用其他字幕翻译引擎。');
+      }
       let stream;
       try {
         stream = video.captureStream();
@@ -419,6 +424,7 @@
       S.stream = stream;
       S.ctx = ctx;
       S.targetLang = (opts && opts.targetLang) || settings.targetLang || 'zh-CN';
+      S.engine = subtitleEngine;
       const cfgSeconds = HY.videoAsr && HY.videoAsr.config && Number(HY.videoAsr.config.chunkSeconds);
       const chunkSeconds = Math.min(60, Math.max(1, Number.isFinite(cfgSeconds) && cfgSeconds > 0 ? cfgSeconds : DEFAULT_CHUNK_SECONDS));
       S.chunkSamples = Math.round(ctx.sampleRate * chunkSeconds);

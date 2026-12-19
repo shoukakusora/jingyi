@@ -37,6 +37,8 @@ body {
 .badge { font-size: 10.5px; color: #0f766e; background: #ecfdf5; border: 1px solid #99f6e4; border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
 .tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1; min-width: 0; }
 .lang-wrap { display: inline-flex; align-items: center; gap: 6px; color: #475569; font-size: 12px; }
+.engine-btn { color: #475569; border-style: dashed; }
+.engine-btn:hover:not(:disabled) { color: #0f172a; }
 .sel {
   height: 32px; padding: 0 8px; border: 1px solid #d8e0ea; border-radius: 8px; background: #fff;
   font: 12.5px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;

@@ -4,6 +4,7 @@
 
   const DEFAULTS = self.HY_DEFAULTS || {};
   const LANGS = self.HY_LANGS || [];
+  const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'google-official' || v === 'google-web') ? v : 'ai');
   const PREFERRED_RATE = 16000;
   const FALLBACK_RATE = 48000;
   const MAX_SEG_SECONDS = 12;
@@ -21,12 +22,13 @@
     workspace: $('workspace'), preview: $('preview'), videoFallback: $('videoFallback'),
     fileName: $('fileName'), fileMeta: $('fileMeta'), status: $('status'),
     btnSrt: $('btnSrt'), btnVtt: $('btnVtt'), btnTrSrt: $('btnTrSrt'), exportHint: $('exportHint'),
-    cueList: $('cueList'), cueCount: $('cueCount'), toast: $('toast')
+    cueList: $('cueList'), cueCount: $('cueCount'), toast: $('toast'),
+    btnEngine: $('btnEngine'), engineLabel: $('engineLabel')
   };
 
   const S = {
     file: null, fileUrl: '', audio: null, segments: [], targetLang: DEFAULTS.targetLang || 'zh-CN',
-    busy: false, gen: 0, track: null, toastTimer: 0
+    busy: false, gen: 0, track: null, toastTimer: 0, engine: 'ai'
   };
 
   /* ---------- 基础工具 ---------- */
@@ -79,6 +81,28 @@
     const base = String(name || 'video').replace(/\.[^.]+$/, '');
     const cleaned = base.replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80);
     return cleaned || 'video';
+  }
+
+  function engineShortLabel(engine) {
+    if (engine === 'google-official') return 'Google 官方 API';
+    if (engine === 'google-web') return 'Google 网页接口';
+    return '当前 AI 模型';
+  }
+
+  function trKey(engine, lang) {
+    return (engine || 'ai') + '|' + (lang || 'zh-CN');
+  }
+
+  function getSegTr(seg) {
+    if (!seg || !seg.trBy) return '';
+    const v = seg.trBy[trKey(S.engine, S.targetLang)];
+    return v || '';
+  }
+
+  function setSegTr(seg, tr) {
+    if (!seg) return;
+    seg.trBy = seg.trBy || {};
+    seg.trBy[trKey(S.engine, S.targetLang)] = tr;
   }
 
   function send(msg) {
@@ -295,7 +319,8 @@
   function cueTextFor(seg) {
     if (!seg || !seg.text) return '';
     const o = escapeCue(seg.text);
-    const tr = seg.trByLang && seg.trByLang[S.targetLang] ? escapeCue(seg.trByLang[S.targetLang]) : '';
+    const trRaw = getSegTr(seg);
+    const tr = trRaw ? escapeCue(trRaw) : '';
     return tr ? o + '\n<b>' + tr + '</b>' : o;
   }
 
@@ -344,7 +369,7 @@
     } else {
       row.className = 'cue-item';
       orig.textContent = seg.text;
-      const translated = seg.trByLang && seg.trByLang[S.targetLang];
+      const translated = getSegTr(seg);
       if (translated) {
         tr.className = 'cue-tr';
         tr.textContent = translated;
@@ -392,7 +417,7 @@
     if (S.busy || !S.segments.length) return false;
     if (S.segments.some((s) => typeof s.text !== 'string')) return false;
     if (!S.segments.some((s) => s.text)) return false;
-    if (S.segments.some((s) => s.text && !(s.trByLang && s.trByLang[S.targetLang]))) return false;
+    if (S.segments.some((s) => s.text && !getSegTr(s))) return false;
     return true;
   }
 
@@ -404,7 +429,7 @@
     else if (!S.segments.length) hint = '选择视频并生成字幕后可导出。';
     else if (S.segments.some((s) => typeof s.text !== 'string')) hint = '还有片段未完成识别，点击「识别并生成字幕」继续。';
     else if (!S.segments.some((s) => s.text)) hint = '未识别到可导出的字幕内容。';
-    else if (S.segments.some((s) => s.text && !(s.trByLang && s.trByLang[S.targetLang]))) hint = '当前目标语言有片段未翻译，请重新点击「识别并生成字幕」补齐。';
+    else if (S.segments.some((s) => s.text && !getSegTr(s))) hint = '当前字幕翻译引擎/目标语言有片段未翻译，请重新点击「识别并生成字幕」补齐。';
     else hint = '可导出当前目标语言的双语 SRT / VTT。';
     els.exportHint.textContent = hint;
   }
@@ -419,7 +444,7 @@
   function subtitleCues() {
     return S.segments
       .filter((s) => s.text && s.endMs > s.startMs)
-      .map((s) => ({ start: s.startMs, end: s.endMs, text: s.text, tr: (s.trByLang && s.trByLang[S.targetLang]) || s.text }));
+      .map((s) => ({ start: s.startMs, end: s.endMs, text: s.text, tr: getSegTr(s) || s.text }));
   }
 
   function buildSrt(cues, translatedOnly) {
@@ -485,14 +510,34 @@
   async function refreshConfig() {
     const s = await readSettings();
     const provider = String(s.provider || 'deepseek');
-    let warn = '';
+    const engine = normalizeSubtitleEngine(s.subtitleEngine);
+    const warnings = [];
     if (provider === 'workbuddy') {
-      warn = '当前 API 接入为 WorkBuddy 本机桥接，语音识别暂不支持；请切换到 DeepSeek 官方 API（或支持 /v1/tools/asr 的自定义网关）。';
+      warnings.push('当前 API 接入为 WorkBuddy 本机桥接，语音识别暂不支持；请切换到 DeepSeek 官方 API（或支持 /v1/tools/asr 的自定义网关）。');
     } else if (!s.apiKey || !String(s.apiKey).trim()) {
-      warn = '尚未配置 API Key：请先在设置中填写 API Key。';
+      warnings.push('尚未配置 API Key：请先在设置中填写 API Key。');
     }
-    els.configWarnText.textContent = warn;
-    els.configWarn.classList.toggle('hidden', !warn);
+    if (engine === 'google-official' && !String(s.googleApiKey || '').trim()) {
+      warnings.push('已选择 Google 官方字幕翻译，但尚未填写 Google Cloud Translation API Key；请打开设置填写，或改用其他字幕翻译引擎。');
+    }
+    els.configWarnText.textContent = warnings.join(' ');
+    els.configWarn.classList.toggle('hidden', !warnings.length);
+    if (!S.busy) {
+      const changed = S.engine !== engine;
+      S.engine = engine;
+      if (els.engineLabel) els.engineLabel.textContent = engineShortLabel(engine);
+      if (els.btnEngine) els.btnEngine.title = '当前视频字幕翻译引擎：' + engineShortLabel(engine) + '（点击打开设置切换）';
+      if (changed && S.segments.length) {
+        updateAllRows();
+        rebuildAllCues();
+        updateCueCount();
+        refreshExportState();
+        const unfinished = S.segments.some((x) => typeof x.text !== 'string');
+        const missing = S.segments.some((x) => x.text && !getSegTr(x));
+        if (unfinished || missing) setStatus('字幕翻译引擎已切换为「' + engineShortLabel(engine) + '」：点击「识别并生成字幕」继续或补齐翻译（已识别原文会复用）。', 'warn');
+        else setStatus('字幕翻译引擎已切换为「' + engineShortLabel(engine) + '」，已有对应译文。', 'ok');
+      }
+    }
     return s;
   }
 
@@ -574,6 +619,7 @@
     if (!S.file) { setStatus('请先选择本地视频文件。', 'err'); return; }
     const settings = await refreshConfig();
     const provider = String(settings.provider || 'deepseek');
+    const engine = normalizeSubtitleEngine(settings.subtitleEngine);
     if (provider === 'workbuddy') {
       const msg = '当前 API 接入为 WorkBuddy 本机桥接，语音识别暂不支持；请切换到 DeepSeek 官方 API 后再试。';
       setStatus(msg, 'err'); showToast(msg, 'err', 4200); return;
@@ -582,6 +628,11 @@
       const msg = '尚未配置 API Key：请先在设置中填写 API Key。';
       setStatus(msg, 'err'); showToast(msg, 'err', 3600); return;
     }
+    if (engine === 'google-official' && !String(settings.googleApiKey || '').trim()) {
+      const msg = '已选择 Google 官方字幕翻译，但尚未填写 Google Cloud Translation API Key；请在设置中填写，或改用其他字幕翻译引擎。';
+      setStatus(msg, 'err'); showToast(msg, 'err', 4200); return;
+    }
+    S.engine = engine;
     S.targetLang = els.langSel.value || S.targetLang || DEFAULTS.targetLang || 'zh-CN';
     const gen = ++S.gen;
     setBusy(true);
@@ -597,7 +648,7 @@
         S.segments = segs.map((x) => ({
           startMs: Math.max(0, Math.round(x.start * 1000)),
           endMs: Math.min(Math.round(audio.duration * 1000), Math.round(x.end * 1000)),
-          text: null, trByLang: {}, cue: null, row: null
+          text: null, trBy: {}, cue: null, row: null
         }));
         renderCueRows();
         S.track = ensurePreviewTrack();
@@ -635,7 +686,7 @@
       showProgress('音轨识别完成，准备翻译…', 100);
 
       // 阶段 2：批量翻译（复用后台翻译管线与缓存）
-      const pending = S.segments.filter((seg) => seg.text && !(seg.trByLang && seg.trByLang[S.targetLang]));
+      const pending = S.segments.filter((seg) => seg.text && !getSegTr(seg));
       if (pending.length) {
         setStatus('正在翻译字幕…');
         const batchSize = 8;
@@ -643,15 +694,14 @@
           if (gen !== S.gen) return;
           const batch = pending.slice(start, start + batchSize);
           showProgress('正在翻译字幕 ' + Math.min(start + batchSize, pending.length) + ' / ' + pending.length + '…', (start / pending.length) * 100);
-          const trRes = await send({ type: 'HY_TRANSLATE', texts: batch.map((b) => b.text), scene: 'subtitle', to: S.targetLang });
+          const trRes = await send({ type: 'HY_TRANSLATE', texts: batch.map((b) => b.text), scene: 'subtitle', to: S.targetLang, engine: S.engine });
           if (gen !== S.gen) return;
           if (!trRes || !trRes.ok) throw new Error((trRes && trRes.error) || '翻译失败');
           const results = Array.isArray(trRes.results) ? trRes.results : [];
           for (let k = 0; k < batch.length; k++) {
             const seg = batch[k];
             const tr = normalizeText(results[k] || '');
-            seg.trByLang = seg.trByLang || {};
-            seg.trByLang[S.targetLang] = tr || seg.text;
+            setSegTr(seg, tr || seg.text);
             updateCueRow(seg);
             upsertCue(seg);
             await sleep(0);
@@ -706,7 +756,7 @@
       rebuildAllCues();
       updateCueCount();
       refreshExportState();
-      const missing = S.segments.some((s) => s.text && !(s.trByLang && s.trByLang[S.targetLang]));
+      const missing = S.segments.some((s) => s.text && !getSegTr(s));
       if (missing) setStatus('目标语言已切换：点击「识别并生成字幕」补齐翻译（已识别的原文会复用）。', 'warn');
     } else {
       refreshExportState();
@@ -735,6 +785,7 @@
     const openOptions = () => { try { chrome.runtime.openOptionsPage(); } catch (e) { /* ignore */ } };
     els.btnOptions.addEventListener('click', openOptions);
     els.btnConfigOptions.addEventListener('click', openOptions);
+    els.btnEngine.addEventListener('click', openOptions);
 
     els.preview.addEventListener('loadedmetadata', () => {
       if (!S.file) return;

@@ -413,6 +413,268 @@ async function translateChunkSafe(chunk, ctx) {
   }
 }
 
+/* ============================ Google 翻译（视频字幕翻译引擎） ============================ */
+
+function subtitleEngineOf(v) {
+  return (v === 'google-official' || v === 'google-web') ? v : 'ai';
+}
+
+function googleOfficialEndpoint() {
+  return String(self.__HY_GOOGLE_OFFICIAL_BASE__ || 'https://translation.googleapis.com/language/translate/v2');
+}
+
+function googleWebBase() {
+  return String(self.__HY_GOOGLE_WEB_BASE__ || 'https://translate.googleapis.com').replace(/\/+$/, '');
+}
+
+function decodeGoogleEntities(text) {
+  return String(text == null ? '' : text)
+    .replace(/&#x([0-9a-fA-F]+);/g, (m, h) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch (e) { return m; } })
+    .replace(/&#(\d+);/g, (m, d) => { try { return String.fromCodePoint(parseInt(d, 10)); } catch (e) { return m; } })
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function googleStatusRetryable(status) {
+  return status === 408 || status === 409 || status === 429 || status >= 500;
+}
+
+function googleError(engine, status, data, raw) {
+  const apiErr = data && data.error ? data.error : null;
+  let detail = '';
+  if (apiErr) {
+    detail = apiErr.message || apiErr.status || '';
+    if (!detail && apiErr.errors && apiErr.errors[0]) detail = apiErr.errors[0].message || apiErr.errors[0].reason || '';
+  } else if (raw) {
+    detail = String(raw).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  detail = String(detail || '').trim().slice(0, 240);
+  const reason = String((apiErr && (apiErr.status || (apiErr.errors && apiErr.errors[0] && apiErr.errors[0].reason))) || '');
+  const hint = engine === 'google-web'
+    ? '（Google 网页接口为实验性功能，可能被限流或要求验证；可在设置中改用 Google 官方 API 或当前 AI 模型）'
+    : '（请确认已在 Google Cloud Console 启用 Cloud Translation API、结算与配额正常，且 API Key 有效且未限制网站来源）';
+  if (status === 429 || reason === 'RESOURCE_EXHAUSTED') {
+    return new AppError('GOOGLE_RATE_LIMIT', 'Google 翻译请求过于频繁或额度已用尽（' + (status || 429) + '）' + hint + (detail ? '：' + detail : ''), status || 429);
+  }
+  if (status === 401 || /API_KEY_INVALID|API key not valid|invalid api key/i.test(detail + ' ' + reason)) {
+    return new AppError('GOOGLE_AUTH', 'Google 翻译鉴权失败：API Key 无效或未授权' + hint + (detail ? '：' + detail : ''), status || 401);
+  }
+  if (status === 403) return new AppError('GOOGLE_FORBIDDEN', 'Google 翻译请求被拒绝（403）' + hint + (detail ? '：' + detail : ''), 403);
+  if (status === 400) return new AppError('GOOGLE_BAD_REQUEST', 'Google 翻译请求参数有误（400）' + (detail ? '：' + detail : ''), 400);
+  if (status >= 500) return new AppError('GOOGLE_SERVER', 'Google 翻译服务暂时不可用（' + status + '），请稍后再试。', status);
+  return new AppError('GOOGLE_HTTP', 'Google 翻译请求失败（' + status + '）' + (detail ? '：' + detail : ''), status);
+}
+
+async function googleFetch(url, init, timeoutMs) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs || 45000);
+  try {
+    const res = await fetch(url, Object.assign({}, init, { signal: ctrl.signal }));
+    const raw = await res.text();
+    let data = null;
+    try { data = raw ? JSON.parse(raw) : null; } catch (e) { /* ignore */ }
+    return { ok: !!res.ok, status: res.status, raw, data };
+  } catch (e) {
+    const aborted = e && e.name === 'AbortError';
+    throw new AppError('NETWORK', aborted ? 'Google 翻译请求超时，请检查网络或稍后重试。' : '网络请求失败：无法连接 Google 翻译（' + ((e && e.message) || e) + '）。', 0);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function googleOfficialChunk(texts, opts) {
+  const key = String((opts.settings && opts.settings.googleApiKey) || '').trim();
+  if (!key) {
+    throw new AppError('GOOGLE_NO_KEY', '已选择 Google 官方翻译，但尚未填写 Google Cloud Translation API Key。请在设置 →「视频字幕翻译引擎」中填写，或改用其他字幕翻译引擎。');
+  }
+  const base = googleOfficialEndpoint();
+  const url = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'key=' + encodeURIComponent(key);
+  const payload = { q: texts, target: opts.to || 'zh-CN', format: 'text' };
+  if (opts.from && opts.from !== 'auto') payload.source = opts.from;
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const r = await googleFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }, 45000);
+      if (!r.ok) {
+        const err = googleError('google-official', r.status, r.data, r.raw);
+        if (googleStatusRetryable(r.status) && attempt < 2) {
+          lastErr = err;
+          await sleep(r.status === 429 ? 1500 * (attempt + 1) : 700 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+      const list = r.data && r.data.data && Array.isArray(r.data.data.translations) ? r.data.data.translations : null;
+      if (!list || list.length !== texts.length) throw new AppError('GOOGLE_BAD_OUTPUT', 'Google 翻译返回结果不完整，请重试。', 502);
+      const out = list.map((it) => decodeGoogleEntities((it && it.translatedText) || '').trim());
+      if (out.some((v) => !v)) throw new AppError('GOOGLE_BAD_OUTPUT', 'Google 翻译返回了空译文，请重试。', 502);
+      return out;
+    } catch (e) {
+      const err = e instanceof AppError ? e : new AppError('NETWORK', 'Google 翻译请求失败：' + ((e && e.message) || e), 0);
+      const retryable = err.code === 'NETWORK' || googleStatusRetryable(err.status);
+      if (retryable && attempt < 2) {
+        lastErr = err;
+        await sleep(err.status === 429 ? 1500 * (attempt + 1) : 800 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr || new AppError('UNKNOWN', 'Google 翻译请求失败。', 0);
+}
+
+function googleChunkEntries(uniq, maxItems, maxChars) {
+  const chunks = [];
+  let cur = [], curLen = 0;
+  uniq.forEach((text, index) => {
+    if (cur.length && (cur.length >= maxItems || curLen + text.length > maxChars)) {
+      chunks.push(cur); cur = []; curLen = 0;
+    }
+    cur.push({ text, index });
+    curLen += text.length + 10;
+  });
+  if (cur.length) chunks.push(cur);
+  return chunks;
+}
+
+async function googleTranslateOfficial(uniq, opts) {
+  const maxItems = clamp(8, 32, Number(opts.settings.batchSize) || 16);
+  const chunks = googleChunkEntries(uniq, maxItems, 12000);
+  const out = new Array(uniq.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < chunks.length) {
+      const entries = chunks[next++];
+      const vals = await googleOfficialChunk(entries.map((e) => e.text), opts);
+      entries.forEach((e, i) => { out[e.index] = vals[i]; });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(2, chunks.length) }, worker));
+  return out;
+}
+
+function googleWebBatchUrl(texts, from, to) {
+  const sl = (from && from !== 'auto') ? from : 'auto';
+  const parts = ['client=dict-chrome-ex', 'sl=' + encodeURIComponent(sl), 'tl=' + encodeURIComponent(to || 'zh-CN')];
+  texts.forEach((t) => parts.push('q=' + encodeURIComponent(t)));
+  return googleWebBase() + '/translate_a/t?' + parts.join('&');
+}
+
+function extractGoogleWebBatchText(item) {
+  if (typeof item === 'string') return item;
+  if (Array.isArray(item)) {
+    if (typeof item[0] === 'string') return item[0];
+    if (Array.isArray(item[0])) {
+      return item.map((p) => (Array.isArray(p) && typeof p[0] === 'string') ? p[0] : (typeof p === 'string' ? p : '')).join('');
+    }
+  }
+  return '';
+}
+
+async function googleWebBatchChunk(entries, opts) {
+  const texts = entries.map((e) => e.text);
+  const url = googleWebBatchUrl(texts, opts.from, opts.to);
+  const r = await googleFetch(url, { method: 'GET' }, 30000);
+  if (!r.ok) throw googleError('google-web', r.status, r.data, r.raw);
+  if (!Array.isArray(r.data)) {
+    throw new AppError('GOOGLE_BLOCKED', 'Google 网页翻译接口返回了非 JSON 内容（可能触发了验证码或临时限流）。请稍后重试，或在设置中改用 Google 官方 API / 当前 AI 模型。', 0);
+  }
+  if (r.data.length !== texts.length) throw new AppError('GOOGLE_BAD_OUTPUT', 'Google 网页翻译返回结果数量不匹配，请重试。', 502);
+  const out = r.data.map((it) => decodeGoogleEntities(extractGoogleWebBatchText(it)).trim());
+  if (out.some((v) => !v)) throw new AppError('GOOGLE_BAD_OUTPUT', 'Google 网页翻译返回了空译文，请重试。', 502);
+  return out;
+}
+
+async function googleWebSingle(text, opts) {
+  const sl = (opts.from && opts.from !== 'auto') ? opts.from : 'auto';
+  const body = 'client=dict-chrome-ex&sl=' + encodeURIComponent(sl) + '&tl=' + encodeURIComponent(opts.to || 'zh-CN') + '&dt=t&q=' + encodeURIComponent(text);
+  const url = googleWebBase() + '/translate_a/single';
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const r = await googleFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }, body }, 30000);
+      if (!r.ok) {
+        const err = googleError('google-web', r.status, r.data, r.raw);
+        if (googleStatusRetryable(r.status) && attempt < 2) {
+          lastErr = err;
+          await sleep(r.status === 429 ? 1200 * (attempt + 1) : 700 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+      const segs = Array.isArray(r.data) && Array.isArray(r.data[0]) ? r.data[0] : null;
+      if (!segs) {
+        throw new AppError('GOOGLE_BLOCKED', 'Google 网页翻译接口返回了非预期内容（可能触发了验证码或临时限流）。请稍后重试，或在设置中改用 Google 官方 API / 当前 AI 模型。', 0);
+      }
+      const out = decodeGoogleEntities(segs.map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string') ? seg[0] : '').join('')).trim();
+      if (!out) throw new AppError('GOOGLE_BAD_OUTPUT', 'Google 网页翻译返回了空译文，请重试。', 502);
+      return out;
+    } catch (e) {
+      const err = e instanceof AppError ? e : new AppError('NETWORK', 'Google 网页翻译请求失败：' + ((e && e.message) || e), 0);
+      const retryable = err.code === 'NETWORK' || googleStatusRetryable(err.status);
+      if (retryable && attempt < 2) {
+        lastErr = err;
+        await sleep(err.status === 429 ? 1200 * (attempt + 1) : 700 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr || new AppError('UNKNOWN', 'Google 网页翻译请求失败。', 0);
+}
+
+async function googleWebChunk(entries, opts) {
+  const texts = entries.map((e) => e.text);
+  if (entries.length > 1) {
+    const url = googleWebBatchUrl(texts, opts.from, opts.to);
+    if (url.length <= 2500) {
+      try {
+        return await googleWebBatchChunk(entries, opts);
+      } catch (e) {
+        // 批量 GET 失败（限流/验证码/端点变化）时，降级为逐条 POST
+      }
+    }
+  }
+  const out = [];
+  for (let i = 0; i < entries.length; i++) {
+    out.push(await googleWebSingle(entries[i].text, opts));
+    if (entries.length > 1 && i < entries.length - 1) await sleep(120);
+  }
+  return out;
+}
+
+async function googleTranslateWeb(uniq, opts) {
+  const chunks = [];
+  let cur = [], curLen = 0;
+  const maxUrl = 2500, maxItems = 16;
+  const baseLen = googleWebBatchUrl([], opts.from, opts.to).length;
+  uniq.forEach((text, index) => {
+    const qLen = ('&q=' + encodeURIComponent(text)).length;
+    if (cur.length && (cur.length >= maxItems || baseLen + curLen + qLen > maxUrl)) {
+      chunks.push(cur); cur = []; curLen = 0;
+    }
+    cur.push({ text, index });
+    curLen += qLen;
+  });
+  if (cur.length) chunks.push(cur);
+  const out = new Array(uniq.length);
+  for (let ci = 0; ci < chunks.length; ci++) {
+    if (ci > 0) await sleep(160);
+    const entries = chunks[ci];
+    const vals = await googleWebChunk(entries, opts);
+    entries.forEach((e, i) => { out[e.index] = vals[i]; });
+  }
+  return out;
+}
+
+async function googleTranslateTexts(uniq, opts) {
+  if (opts.engine === 'google-official') return googleTranslateOfficial(uniq, opts);
+  return googleTranslateWeb(uniq, opts);
+}
+
 /**
  * 批量翻译：去重 → 缓存 → 分块 → 并发 3 → 回填。
  * @param {string[]} texts
@@ -426,8 +688,10 @@ async function translateTexts(texts, opts) {
   const to = opts.to || s.targetLang || DEFAULTS.targetLang;
   const from = opts.from || 'auto';
   const scene = opts.scene || 'general';
+  // 仅视频字幕（本地视频工作台 / 网页音轨识别）显式传入 engine；YouTube、网页、PDF 等保持 AI 模型
+  const engine = scene === 'subtitle' ? subtitleEngineOf(opts.engine) : 'ai';
   const results = new Array(texts.length);
-  const keyOf = (t) => to + '|' + scene + '|' + t;
+  const keyOf = (t) => (engine === 'ai' ? '' : engine + '|') + to + '|' + scene + '|' + t;
   const need = new Map();
 
   texts.forEach((raw, idx) => {
@@ -442,32 +706,37 @@ async function translateTexts(texts, opts) {
   const uniq = Array.from(need.keys());
   if (!uniq.length) return results;
 
-  const maxItems = clamp(4, 40, Number(s.batchSize) || 16);
-  const maxChars = 5000;
-  const chunks = [];
-  let cur = [], curLen = 0;
-  for (const t of uniq) {
-    if (cur.length && (cur.length >= maxItems || curLen + t.length > maxChars)) {
-      chunks.push(cur); cur = []; curLen = 0;
-    }
-    cur.push(t); curLen += t.length + 10;
-  }
-  if (cur.length) chunks.push(cur);
-
-  const ctx = { from, to, scene, settings: s };
   const translated = new Map();
-  let next = 0;
-  const worker = async () => {
-    while (next < chunks.length) {
-      const chunk = chunks[next++];
-      const out = await translateChunkSafe(chunk, ctx);
-      chunk.forEach((t, i) => translated.set(t, out[i] != null ? out[i] : t));
+  if (engine !== 'ai') {
+    const out = await googleTranslateTexts(uniq, { engine, from, to, settings: s });
+    uniq.forEach((t, i) => { if (out[i] != null && out[i] !== '') translated.set(t, out[i]); });
+  } else {
+    const maxItems = clamp(4, 40, Number(s.batchSize) || 16);
+    const maxChars = 5000;
+    const chunks = [];
+    let cur = [], curLen = 0;
+    for (const t of uniq) {
+      if (cur.length && (cur.length >= maxItems || curLen + t.length > maxChars)) {
+        chunks.push(cur); cur = []; curLen = 0;
+      }
+      cur.push(t); curLen += t.length + 10;
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(3, chunks.length) }, worker));
+    if (cur.length) chunks.push(cur);
+
+    const ctx = { from, to, scene, settings: s };
+    let next = 0;
+    const worker = async () => {
+      while (next < chunks.length) {
+        const chunk = chunks[next++];
+        const out = await translateChunkSafe(chunk, ctx);
+        chunk.forEach((t, i) => translated.set(t, out[i] != null ? out[i] : t));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, chunks.length) }, worker));
+  }
 
   uniq.forEach((t) => {
-    const tr = translated.get(t) != null ? translated.get(t) : t;
+    const tr = translated.get(t) != null && translated.get(t) !== '' ? translated.get(t) : t;
     cacheSet(keyOf(t), tr);
     for (const idx of need.get(t)) results[idx] = tr;
   });
@@ -872,8 +1141,9 @@ async function handleYtFetch(msg) {
 async function handleMessage(msg, sender) {
   switch (msg.type) {
     case 'HY_TRANSLATE': {
-      const results = await translateTexts(msg.texts, { from: msg.from, to: msg.to, scene: msg.scene });
-      return { ok: true, results };
+      const engine = msg.scene === 'subtitle' ? subtitleEngineOf(msg.engine) : 'ai';
+      const results = await translateTexts(msg.texts, { from: msg.from, to: msg.to, scene: msg.scene, engine });
+      return { ok: true, results, engine };
     }
     case 'HY_VISION':
       return handleVision(msg);

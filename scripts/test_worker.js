@@ -444,6 +444,112 @@ const WAV_B64 = makeWavBase64();
   eq(fetchCalls[fetchCalls.length - 1].url, 'https://gateway.example.com/openai/v1/chat/completions', '完整端点保持原样');
   store.settings.apiBase = 'https://api.deepseek.com';
 
+  console.log('\n[11b] 视频字幕 Google 翻译引擎：官方 API / 免 Key 网页接口');
+  const beforeGoogle = Object.assign({}, store.settings);
+  const gOfficialBase = 'https://google-official.test/language/translate/v2';
+  const gWebBase = 'https://google-web.test';
+  sandbox.__HY_GOOGLE_OFFICIAL_BASE__ = gOfficialBase;
+  sandbox.__HY_GOOGLE_WEB_BASE__ = gWebBase;
+  Object.assign(store.settings, {
+    provider: 'custom', apiBase: 'https://api.example.test/v1', apiKey: 'sk-test', model: 'deepseek-flash',
+    subtitleEngine: 'google-official', googleApiKey: 'g-key-test', batchSize: 16
+  });
+
+  let gReq = null;
+  setFetch(async (url, init) => {
+    const b = JSON.parse(init.body);
+    gReq = { url, init, body: b };
+    return resp({ data: { translations: b.q.map((t) => ({ translatedText: '谷歌官方译:' + t })) } });
+  });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Hello Google', 'Second line', 'Hello Google', ''], scene: 'subtitle', to: 'zh-CN', engine: 'google-official' });
+  ok(r.ok && r.engine === 'google-official', '显式指定 Google 官方引擎翻译成功', r);
+  eq(r.results.length, 4, 'Google 官方结果数量与输入一致');
+  eq(r.results[0], '谷歌官方译:Hello Google', 'Google 官方译文已回填');
+  eq(r.results[2], '谷歌官方译:Hello Google', 'Google 官方重复文本复用译文');
+  eq(r.results[3], '', 'Google 官方空文本原样返回');
+  eq(gReq.url, gOfficialBase + '?key=g-key-test', 'Google 官方端点与 Key 参数正确');
+  eq(gReq.init.method, 'POST', 'Google 官方使用 POST');
+  eq(gReq.init.headers['Content-Type'], 'application/json', 'Google 官方 JSON 请求头');
+  eq(gReq.body.q.join('|'), 'Hello Google|Second line', 'Google 官方去重后只发送唯一文本');
+  eq(gReq.body.target, 'zh-CN', 'Google 官方目标语言正确');
+  eq(gReq.body.format, 'text', 'Google 官方使用纯文本格式');
+  ok(!('source' in gReq.body), 'Google 官方源语言 auto 时不发送 source');
+  ok(!('model' in gReq.body), 'Google 官方请求不携带模型参数');
+
+  setFetch(async () => resp({ data: { translations: [{ translatedText: 'A &amp; B &quot;引号&quot; &#x4E2D;' }] } }));
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Entities & quotes'], scene: 'subtitle', to: 'en', engine: 'google-official' });
+  eq(r.results[0], 'A & B "引号" 中', 'Google 官方译文 HTML 实体已解码');
+  setFetch(async () => { throw new Error('缓存命中时不应发起请求'); });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Hello Google'], scene: 'subtitle', to: 'zh-CN', engine: 'google-official' });
+  ok(r.ok && r.results[0] === '谷歌官方译:Hello Google', 'Google 官方相同引擎/语言/文本命中缓存');
+
+  setFetch(async (url, init) => {
+    eq(url, 'https://api.example.test/v1/chat/completions', '未显式传 engine 时回退到 AI 模型端点');
+    const b = JSON.parse(init.body);
+    const items = JSON.parse(b.messages[1].content).items;
+    return resp({ choices: [{ message: { content: JSON.stringify({ items: items.map((it) => ({ i: it.i, t: 'AI译:' + it.t })) }) } }] });
+  });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Only AI scope'], scene: 'subtitle', to: 'zh-CN' });
+  ok(r.ok && r.engine === 'ai' && r.results[0] === 'AI译:Only AI scope', '未显式传 engine 时字幕仍走 AI 模型（YouTube 等不受影响）', r);
+
+  store.settings.googleApiKey = '';
+  setFetch(async () => { throw new Error('缺少 Google Key 时不应发起请求'); });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['No Google key'], scene: 'subtitle', to: 'zh-CN', engine: 'google-official' });
+  ok(!r.ok && r.code === 'GOOGLE_NO_KEY' && /Google Cloud Translation API Key/.test(r.error), 'Google 官方缺少 Key 返回 GOOGLE_NO_KEY', r);
+  eq(fetchCalls.length, 0, 'Google 官方缺少 Key 不发起网络请求');
+  store.settings.googleApiKey = 'g-key-test';
+
+  setFetch(async () => resp({ error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT' } }, 400));
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Bad Google key'], scene: 'subtitle', to: 'zh-CN', engine: 'google-official' });
+  ok(!r.ok && r.code === 'GOOGLE_AUTH' && /API Key/.test(r.error), 'Google API Key 无效映射为 GOOGLE_AUTH', r);
+  eq(fetchCalls.length, 1, 'Google 官方 400 鉴权错误不重试');
+
+  setFetch(async () => resp({ error: { code: 403, message: 'Cloud Translation API has not been used in project 1 before or it is disabled.', status: 'PERMISSION_DENIED' } }, 403));
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Disabled Google API'], scene: 'subtitle', to: 'zh-CN', engine: 'google-official' });
+  ok(!r.ok && r.code === 'GOOGLE_FORBIDDEN' && /Cloud Translation API/.test(r.error), 'Google 官方 403 映射为 GOOGLE_FORBIDDEN 并提示启用 API', r);
+  eq(fetchCalls.length, 1, 'Google 官方 403 不重试');
+
+  setFetch(async (url, init) => {
+    gReq = { url, init };
+    const qs = new URL(url).searchParams.getAll('q');
+    return resp(qs.map((t) => ['谷歌网页译:' + t, 'en']));
+  });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Web batch one', 'Web batch two', 'Web batch one'], scene: 'subtitle', to: 'zh-CN', engine: 'google-web' });
+  ok(r.ok && r.engine === 'google-web', '显式指定 Google 网页引擎翻译成功', r);
+  eq(r.results.join('|'), '谷歌网页译:Web batch one|谷歌网页译:Web batch two|谷歌网页译:Web batch one', 'Google 网页批量译文与重复文本正确');
+  ok(gReq.url.indexOf(gWebBase + '/translate_a/t?') === 0, 'Google 网页批量走 translate_a/t');
+  ok(gReq.url.indexOf('client=dict-chrome-ex') >= 0 && gReq.url.indexOf('tl=zh-CN') >= 0, 'Google 网页批量参数正确');
+  eq(gReq.init.method, 'GET', 'Google 网页批量使用 GET');
+  ok(!/key=/.test(gReq.url), 'Google 网页接口不发送 API Key');
+
+  setFetch(async (url, init) => {
+    gReq = { url, init };
+    return resp([[['谷歌网页单条:Web single', 'Web single', null, null, 10]], null, 'en']);
+  });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Web single'], scene: 'subtitle', to: 'zh-CN', engine: 'google-web' });
+  ok(r.ok && r.results[0] === '谷歌网页单条:Web single', 'Google 网页单条 POST 成功');
+  eq(gReq.url, gWebBase + '/translate_a/single', 'Google 网页单条走 translate_a/single');
+  eq(gReq.init.method, 'POST', 'Google 网页单条使用 POST');
+  ok(/client=dict-chrome-ex/.test(gReq.init.body) && /q=Web%20single/.test(gReq.init.body), 'Google 网页单条表单参数正确');
+
+  setFetch(async (url, init) => {
+    gReq = { url, init };
+    if (url.indexOf('/translate_a/t?') >= 0) return resp('<html><body>captcha</body></html>', 200, 'text/html');
+    const q = decodeURIComponent((String(init.body || '').match(/(?:^|&)q=([^&]*)/) || [])[1] || '');
+    return resp([[['网页降级:' + q, q, null, null, 10]], null, 'en']);
+  });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Fallback A', 'Fallback B'], scene: 'subtitle', to: 'zh-CN', engine: 'google-web' });
+  ok(r.ok && r.results.join('|') === '网页降级:Fallback A|网页降级:Fallback B', 'Google 网页批量异常时降级为逐条 POST', r);
+  ok(fetchCalls.length === 3, 'Google 网页降级共 1 次批量 + 2 次单条请求', fetchCalls.length);
+
+  setFetch(async () => resp('<html><body>captcha</body></html>', 200, 'text/html'));
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Blocked web text'], scene: 'subtitle', to: 'zh-CN', engine: 'google-web' });
+  ok(!r.ok && r.code === 'GOOGLE_BLOCKED' && /验证码|限流/.test(r.error), 'Google 网页接口返回 HTML 时提示验证码/限流', r);
+
+  Object.assign(store.settings, beforeGoogle);
+  delete sandbox.__HY_GOOGLE_OFFICIAL_BASE__;
+  delete sandbox.__HY_GOOGLE_WEB_BASE__;
+
   console.log('\n[12] HY_OPEN 打开工作台页面');
   r = await send({ type: 'HY_OPEN', page: 'pdf', url: 'https://example.com/a.pdf' });
   ok(r.ok && r.tabId === 2, '打开 PDF 工作台标签页', r);

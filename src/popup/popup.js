@@ -4,11 +4,12 @@
   const DEFAULTS = self.HY_DEFAULTS;
   const LANGS = self.HY_LANGS;
   const langName = self.HY_LANG_NAME;
+  const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'google-official' || v === 'google-web') ? v : 'ai');
 
   const $ = (id) => document.getElementById(id);
   const els = {
     btnOptions: $('btnOptions'), keyWarn: $('keyWarn'), btnGoOptions: $('btnGoOptions'),
-    sModel: $('sModel'), sLang: $('sLang'),
+    sModel: $('sModel'), sLang: $('sLang'), sSubtitle: $('sSubtitle'),
     btnPage: $('btnPage'), pageTitle: $('pageTitle'), pageHint: $('pageHint'),
     btnAsr: $('btnAsr'), btnLocalVideo: $('btnLocalVideo'),
     btnPdf: $('btnPdf'), pdfHint: $('pdfHint'),
@@ -104,6 +105,8 @@
     els.keyWarn.classList.toggle('hidden', hasKey || !needsKey);
     const providerLabel = settings.provider === 'workbuddy' ? 'WorkBuddy · ' : '';
     els.sModel.textContent = providerLabel + (settings.model || DEFAULTS.model) + (settings.compatMode ? ' · 兼容模式' : (settings.thinking ? ' · 深度思考' : ''));
+    const subtitleEngine = normalizeSubtitleEngine(settings.subtitleEngine);
+    els.sSubtitle.textContent = subtitleEngine === 'google-official' ? 'Google 官方 API' : (subtitleEngine === 'google-web' ? 'Google 网页接口' : '当前 AI 模型');
     els.sLang.textContent = langName(settings.targetLang || DEFAULTS.targetLang) + '（' + (settings.targetLang || DEFAULTS.targetLang) + '）';
   }
 
@@ -208,6 +211,10 @@
       return;
     }
     if (!settings.apiKey || !settings.apiKey.trim()) { toast('尚未配置 API Key，请先点击右上角设置', 'err'); return; }
+    if (normalizeSubtitleEngine(settings.subtitleEngine) === 'google-official' && !String(settings.googleApiKey || '').trim()) {
+      toast('已选择 Google 官方字幕翻译，但尚未填写 Google Cloud Translation API Key；请到设置中填写或切换字幕翻译引擎', 'err');
+      return;
+    }
     els.btnAsr.disabled = true;
     try {
       const frame = await findVideoFrame();

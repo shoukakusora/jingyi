@@ -29,6 +29,8 @@
     provider: 'deepseek',         // API 接入：deepseek | workbuddy | custom
     apiBase: 'https://api.deepseek.com',
     apiKey: '',
+    subtitleEngine: 'ai',         // 视频字幕翻译引擎：ai（当前模型）| google-official | google-web
+    googleApiKey: '',             // Google Cloud Translation API Key（仅 google-official 需要）
     model: 'deepseek-flash',      // 别名，当前指向 DeepSeek-V4.1-Flash-1214
     visionModel: '',              // 留空 = 与主模型相同（deepseek-flash 支持图像理解）
     targetLang: 'zh-CN',
@@ -49,8 +51,13 @@
     return String(provider || 'deepseek') === 'deepseek';
   }
 
+  function normalizeSubtitleEngine(v) {
+    return (v === 'google-official' || v === 'google-web') ? v : 'ai';
+  }
+
   root.HY_LANGS = LANGS;
   root.HY_DEFAULTS = DEFAULTS;
   root.HY_LANG_NAME = langName;
   root.HY_REQUIRES_API_KEY = requiresApiKey;
+  root.HY_NORMALIZE_SUBTITLE_ENGINE = normalizeSubtitleEngine;
 })(typeof self !== 'undefined' ? self : this);

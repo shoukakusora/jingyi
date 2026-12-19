@@ -4,6 +4,22 @@
   const DEFAULTS = self.HY_DEFAULTS;
   const LANGS = self.HY_LANGS;
   const REQUIRES_API_KEY = self.HY_REQUIRES_API_KEY || (() => true);
+  const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'google-official' || v === 'google-web') ? v : 'ai');
+
+  const SUBTITLE_ENGINES = {
+    ai: {
+      label: '当前 AI 模型',
+      hint: '本地视频与网页视频音轨识别后的字幕翻译，继续使用上方「模型 API」的当前配置（DeepSeek / WorkBuddy / 自定义）。'
+    },
+    'google-official': {
+      label: 'Google 官方 API',
+      hint: '通过 Google Cloud Translation API v2（translation.googleapis.com）翻译字幕，稳定合规。需要 Google Cloud Translation API Key；请先启用 Cloud Translation API。'
+    },
+    'google-web': {
+      label: 'Google 网页接口',
+      hint: '通过 Google 翻译网页接口（translate.googleapis.com）翻译字幕，无需 API Key。该接口不是 Google 官方开放 API，可能受网络、限流、验证码或接口变更影响，仅供实验性使用；高频或正式使用请选官方 API。'
+    }
+  };
 
   const PROVIDERS = {
     deepseek: {
@@ -48,6 +64,9 @@
     provider: $('provider'), apiBase: $('apiBase'), apiKey: $('apiKey'), model: $('model'), visionModel: $('visionModel'),
     temperature: $('temperature'), batchSize: $('batchSize'), thinking: $('thinking'), compatMode: $('compatMode'),
     targetLang: $('targetLang'), inlineImageMode: $('inlineImageMode'),
+    subtitleEngine: $('subtitleEngine'), subtitleEngineHint: $('subtitleEngineHint'), googleKeyField: $('googleKeyField'),
+    googleApiKey: $('googleApiKey'), toggleGoogleKey: $('toggleGoogleKey'),
+    btnTestSubtitle: $('btnTestSubtitle'), subtitleTestResult: $('subtitleTestResult'),
     providerHint: $('providerHint'), apiBaseHint: $('apiBaseHint'), apiKeyHint: $('apiKeyHint'), modelHint: $('modelHint'),
     btnModels: $('btnModels'), modelPick: $('modelPick'), modelFetchMsg: $('modelFetchMsg'),
     btnTest: $('btnTest'), testResult: $('testResult'), btnSave: $('btnSave'), saveMsg: $('saveMsg'),
@@ -76,6 +95,18 @@
   function setModelsMsg(text, isError) {
     els.modelFetchMsg.textContent = text || '';
     els.modelFetchMsg.className = 'hint fetch-msg' + (isError ? ' error' : '');
+  }
+
+  function setSubtitleTest(text, cls) {
+    els.subtitleTestResult.textContent = text || '';
+    els.subtitleTestResult.className = 'test-result' + (cls ? ' ' + cls : '');
+  }
+
+  function applySubtitleEngineUI() {
+    const engine = normalizeSubtitleEngine(els.subtitleEngine.value);
+    const cfg = SUBTITLE_ENGINES[engine] || SUBTITLE_ENGINES.ai;
+    els.subtitleEngineHint.textContent = cfg.hint;
+    els.googleKeyField.classList.toggle('hidden', engine !== 'google-official');
   }
 
   function clearModels() {
@@ -124,11 +155,15 @@
     els.compatMode.checked = !!s.compatMode;
     els.targetLang.value = s.targetLang || DEFAULTS.targetLang;
     els.inlineImageMode.value = s.inlineImageMode || DEFAULTS.inlineImageMode;
+    els.subtitleEngine.value = normalizeSubtitleEngine(s.subtitleEngine);
+    els.googleApiKey.value = s.googleApiKey || '';
     const style = s.pageStyle || DEFAULTS.pageStyle;
     const radio = document.querySelector('input[name="pageStyle"][value="' + style + '"]');
     if (radio) radio.checked = true;
     clearModels();
     applyProviderUI();
+    applySubtitleEngineUI();
+    setSubtitleTest('', '');
   }
 
   async function load() {
@@ -153,6 +188,8 @@
     const styleEl = document.querySelector('input[name="pageStyle"]:checked');
     return {
       provider, apiBase, apiKey, model, visionModel, temperature, batchSize,
+      subtitleEngine: normalizeSubtitleEngine(els.subtitleEngine.value),
+      googleApiKey: els.googleApiKey.value.trim(),
       thinking: els.thinking.checked,
       compatMode: els.compatMode.checked,
       targetLang: els.targetLang.value || DEFAULTS.targetLang,
@@ -164,6 +201,7 @@
   function validate(s) {
     if (!/^https?:\/\/[^\s/]+/i.test(s.apiBase)) return 'Base URL 需以 http:// 或 https:// 开头，例如 https://api.deepseek.com';
     if (!s.model) return '请填写模型名称，例如 deepseek-flash';
+    if (s.subtitleEngine === 'google-official' && !s.googleApiKey) return '已选择 Google 官方字幕翻译，请填写 Google Cloud Translation API Key（或改用其他字幕翻译引擎）';
     return '';
   }
 
@@ -176,7 +214,14 @@
     }
     await chrome.storage.local.set({ settings: s });
     if (!silent) showSave('已保存 ✓', false);
+    else clearSave();
     return s;
+  }
+
+  function clearSave() {
+    clearTimeout(showSave._t);
+    els.saveMsg.textContent = '';
+    els.saveMsg.className = 'save-msg';
   }
 
   function showSave(msg, isErr) {
@@ -202,6 +247,53 @@
     const isPw = els.apiKey.type === 'password';
     els.apiKey.type = isPw ? 'text' : 'password';
     els.toggleKey.textContent = isPw ? '隐藏' : '显示';
+  });
+
+  els.subtitleEngine.addEventListener('change', () => {
+    applySubtitleEngineUI();
+    setSubtitleTest('', '');
+  });
+
+  els.toggleGoogleKey.addEventListener('click', () => {
+    const isPw = els.googleApiKey.type === 'password';
+    els.googleApiKey.type = isPw ? 'text' : 'password';
+    els.toggleGoogleKey.textContent = isPw ? '隐藏' : '显示';
+  });
+
+  els.btnTestSubtitle.addEventListener('click', async () => {
+    const draft = collect();
+    const draftErr = validate(draft);
+    if (draftErr) {
+      setSubtitleTest('✗ ' + draftErr, 'err');
+      showSave(draftErr, true);
+      return;
+    }
+    const s = await save(true);
+    if (!s) return;
+    const engine = normalizeSubtitleEngine(s.subtitleEngine);
+    if (engine === 'ai' && REQUIRES_API_KEY(s.provider) && !s.apiKey) {
+      setSubtitleTest('请先填写模型 API Key', 'err');
+      return;
+    }
+    const sample = /^en\b/i.test(s.targetLang) ? '你好，这是字幕翻译测试。' : 'Hello, this is a subtitle test.';
+    const label = (SUBTITLE_ENGINES[engine] || SUBTITLE_ENGINES.ai).label;
+    els.btnTestSubtitle.disabled = true;
+    setSubtitleTest('正在测试字幕翻译（' + label + '）…', '');
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: 'HY_TRANSLATE', texts: [sample], scene: 'subtitle', to: s.targetLang, engine
+      });
+      if (!res || !res.ok) {
+        setSubtitleTest('✗ 失败：' + ((res && res.error) || '后台无响应'), 'err');
+      } else {
+        const tr = Array.isArray(res.results) ? res.results[0] : '';
+        setSubtitleTest('✓ ' + label + '：' + (tr || ''), 'ok');
+      }
+    } catch (e) {
+      setSubtitleTest('✗ 失败：' + ((e && e.message) || e), 'err');
+    } finally {
+      els.btnTestSubtitle.disabled = false;
+    }
   });
 
   els.provider.addEventListener('change', () => {

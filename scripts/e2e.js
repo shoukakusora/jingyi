@@ -17,6 +17,8 @@ fs.mkdirSync(PROFILE, { recursive: true });
 const llmRequests = [];
 const asrRequests = [];
 const modelRequests = [];
+const googleOfficialRequests = [];
+const googleWebRequests = [];
 let mockDelay = 15;
 
 /* ---------- 最小 PDF 生成 ---------- */
@@ -109,6 +111,39 @@ const server = http.createServer((req, res) => {
       object: 'list',
       data: [{ id: 'deepseek-v4.1-flash' }, { id: 'auto' }]
     }));
+  }
+  if (req.method === 'POST' && u.pathname === '/google-official/v2') {
+    let raw = '';
+    req.on('data', (d) => { raw += d; });
+    req.on('end', () => {
+      let body = null;
+      try { body = JSON.parse(raw); } catch (e) { /* ignore */ }
+      googleOfficialRequests.push({ url: req.url, key: u.searchParams.get('key') || '', body, headers: req.headers });
+      if (!u.searchParams.get('key') || u.searchParams.get('key') === 'bad-key') {
+        return send(400, 'application/json', JSON.stringify({ error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT' } }));
+      }
+      const texts = (body && Array.isArray(body.q)) ? body.q : [];
+      return setTimeout(() => send(200, 'application/json', JSON.stringify({
+        data: { translations: texts.map((t) => ({ translatedText: '谷歌官方：' + t })) }
+      })), mockDelay);
+    });
+    return;
+  }
+  if (req.method === 'GET' && u.pathname === '/google-web/translate_a/t') {
+    const texts = u.searchParams.getAll('q');
+    googleWebRequests.push({ mode: 'batch', url: req.url, texts, params: { client: u.searchParams.get('client'), sl: u.searchParams.get('sl'), tl: u.searchParams.get('tl') } });
+    return send(200, 'application/json', JSON.stringify(texts.map((t) => ['谷歌网页：' + t, 'en'])));
+  }
+  if (req.method === 'POST' && u.pathname === '/google-web/translate_a/single') {
+    let raw = '';
+    req.on('data', (d) => { raw += d; });
+    req.on('end', () => {
+      const form = new URLSearchParams(raw);
+      const q = form.get('q') || '';
+      googleWebRequests.push({ mode: 'single', url: req.url, texts: [q], params: { client: form.get('client'), sl: form.get('sl'), tl: form.get('tl') } });
+      return send(200, 'application/json', JSON.stringify([[['谷歌网页：' + q, q, null, null, 10]], null, 'en']));
+    });
+    return;
   }
   if (u.pathname === '/test.pdf') return send(200, 'application/pdf', buildPdf());
   if (u.pathname === '/test.png') return send(200, 'image/png', PNG);
@@ -281,6 +316,12 @@ async function main() {
 
     const allPages = [];
     const track = (p) => { allPages.push(p); return p; };
+    const patchSettings = async (patch) => {
+      await swEval(`chrome.storage.local.get('settings').then(o => chrome.storage.local.set({ settings: Object.assign({}, o.settings || {}, ${JSON.stringify(patch)}) })).then(() => true)`);
+    };
+    const setGoogleOverrides = async () => {
+      await swEval(`self.__HY_GOOGLE_OFFICIAL_BASE__ = 'http://127.0.0.1:${PORT}/google-official/v2'; self.__HY_GOOGLE_WEB_BASE__ = 'http://127.0.0.1:${PORT}/google-web'; true`);
+    };
 
     console.log('\n[E2E 1] Service Worker 启动');
     let v = await swEval('JSON.stringify({ name: chrome.runtime.getManifest().name, fn: typeof translateTexts, def: typeof normalizeEndpoint })');
@@ -290,7 +331,7 @@ async function main() {
 
     console.log('\n[E2E 2] 写入测试设置（指向 Mock API）');
     // 首次加载未打包扩展时，onInstalled 可能稍后才写入默认设置；确认测试设置稳定生效后再继续。
-    const testSettingsExpr = `chrome.storage.local.set({ settings: { provider: 'custom', apiBase: 'http://127.0.0.1:${PORT}/v1', apiKey: 'sk-e2e', model: 'deepseek-flash', visionModel: '', targetLang: 'zh-CN', pageStyle: 'border', inlineImageMode: 'image', thinking: false, compatMode: false, temperature: 0.2, batchSize: 16 } }).then(() => true)`;
+    const testSettingsExpr = `chrome.storage.local.set({ settings: { provider: 'custom', apiBase: 'http://127.0.0.1:${PORT}/v1', apiKey: 'sk-e2e', model: 'deepseek-flash', visionModel: '', subtitleEngine: 'ai', googleApiKey: '', targetLang: 'zh-CN', pageStyle: 'border', inlineImageMode: 'image', thinking: false, compatMode: false, temperature: 0.2, batchSize: 16 } }).then(() => true)`;
     let settingsStreak = 0;
     for (let i = 0; i < 10 && settingsStreak < 2; i++) {
       await swEval(testSettingsExpr);
@@ -329,6 +370,7 @@ async function main() {
     await waitFor(() => pop.evaluate(`document.getElementById('sModel') && document.getElementById('sModel').textContent.indexOf('deepseek-flash') >= 0`), 8000, 'popup status');
     ok(await pop.evaluate(`document.getElementById('keyWarn').classList.contains('hidden')`), '配置 Key 后隐藏警告条');
     ok(await pop.evaluate(`!!document.getElementById('btnLocalVideo') && !document.getElementById('btnLocalVideo').disabled`), '弹窗显示本地视频字幕入口');
+    ok(await pop.evaluate(`document.getElementById('sSubtitle') && document.getElementById('sSubtitle').textContent === '当前 AI 模型'`), '弹窗状态显示视频字幕翻译引擎');
     await pop.evaluate(`document.getElementById('qInput').value = 'Hello popup translator'; document.getElementById('btnQuick').click(); true`);
     await waitFor(() => pop.evaluate(`document.getElementById('qResultText').textContent.indexOf('译:Hello popup translator') >= 0`), 12000, 'popup quick translate');
     ok(true, '弹窗快速翻译返回译文');
@@ -471,6 +513,9 @@ async function main() {
     ok(/已导出译文图片/.test(expToast), '导出译文 PNG 成功', expToast);
 
     console.log('\n[E2E 10b] 无字幕视频音轨识别：音频分片 → ASR → 翻译 → 原生双语字幕');
+    await setGoogleOverrides();
+    await patchSettings({ subtitleEngine: 'google-official', googleApiKey: 'g-official-e2e' });
+    const asrTrExpected = '谷歌官方：Hello from ASR';
     const asrPage = track(await newPage(`http://127.0.0.1:${PORT}/asr.html`));
     await waitFor(() => asrPage.evaluate(`document.readyState === 'complete' && !!document.getElementById('asrVid')`), 10000, 'asr page');
     await waitFor(async () => {
@@ -533,11 +578,14 @@ async function main() {
         const c = active[0] || cues[cues.length - 1];
         return { mode: t.mode, cueCount: cues.length, activeCount: active.length, text: c ? c.text : '', currentTime: v.currentTime };
       })()`);
-      if (info && info.text.indexOf('Hello from ASR') >= 0 && info.text.indexOf('译:Hello from ASR') >= 0) { asrCueInfo = info; return true; }
+      if (info && info.text.indexOf('Hello from ASR') >= 0 && info.text.indexOf(asrTrExpected) >= 0) { asrCueInfo = info; return true; }
       return false;
     }, 25000, 'ASR bilingual cue');
-    ok(!!asrCueInfo && /Hello from ASR/.test(asrCueInfo.text) && /译:Hello from ASR/.test(asrCueInfo.text), '无字幕视频生成原文 + 译文双语字幕', asrCueInfo);
+    ok(!!asrCueInfo && /Hello from ASR/.test(asrCueInfo.text) && asrCueInfo.text.indexOf(asrTrExpected) >= 0 && asrCueInfo.text.indexOf('译:Hello from ASR') < 0, '无字幕视频生成原文 + Google 官方译文双语字幕', asrCueInfo);
     ok(!!asrCueInfo && asrCueInfo.mode === 'showing' && asrCueInfo.activeCount > 0, '双语字幕通过原生 TextTrack 覆盖在视频画面上', asrCueInfo);
+    const gLiveReq = googleOfficialRequests.find((x) => x.key === 'g-official-e2e');
+    ok(!!gLiveReq && gLiveReq.body && Array.isArray(gLiveReq.body.q) && gLiveReq.body.q.indexOf('Hello from ASR') >= 0 && gLiveReq.body.target === 'zh-CN',
+      '网页视频音轨识别字幕翻译走 Google 官方 API', gLiveReq && { key: gLiveReq.key, q: gLiveReq.body && gLiveReq.body.q, target: gLiveReq.body && gLiveReq.body.target });
     ok(asrRequests.length >= 1, 'DeepSeek ASR 接口收到音频分片', asrRequests.length);
     const ar = asrRequests[0];
     ok(ar && /^Bearer sk-e2e$/.test(ar.headers.authorization || ''), 'ASR 请求携带 Authorization', ar && ar.headers.authorization);
@@ -577,6 +625,7 @@ async function main() {
     await waitFor(() => asrPage.evaluate(`!document.querySelector('.hy-vasr-bar')`), 5000, 'asr bar removed again');
     res = await sendToTab('/page.html', { type: 'HY_CMD', cmd: 'toggle-video-asr' });
     ok(res && !res.ok && /未找到/.test(res.error || ''), '无视频页面返回可读错误', res);
+    await patchSettings({ subtitleEngine: 'ai', googleApiKey: '' });
 
     console.log('\n[E2E 10c] 本地视频工作台：上传视频、识别、翻译并导出离线 SRT / VTT');
     const localPage = track(await newPage(extUrl('src/pages/video.html')));
@@ -664,7 +713,111 @@ async function main() {
     const trLines = trText.split(/\r?\n/).map((l) => l.trim());
     ok(trLines.includes('译:Hello from ASR') && !trLines.includes('Hello from ASR') && /-->/.test(trText), '导出仅译文 SRT 不包含原文行', trText.slice(0, 160));
 
-    console.log('\n[E2E 10d] 设置页：WorkBuddy 本机桥接预设、模型列表与无 Key 测试连接');
+    console.log('\n[E2E 10d] 视频字幕 Google 翻译引擎：设置、官方 API / 网页接口与本地视频重译');
+    await setGoogleOverrides();
+    await swEval('cache.clear(); true');
+    const gOpt = track(await newPage(extUrl('src/options/options.html')));
+    await waitFor(() => gOpt.evaluate(`document.getElementById('provider') && document.getElementById('provider').value === 'custom' && document.getElementById('apiKey') && document.getElementById('apiKey').value === 'sk-e2e' && document.getElementById('subtitleEngine') && document.getElementById('subtitleEngine').value === 'ai'`), 15000, 'google options loaded');
+    const gDefault = await gOpt.evaluate(`({
+      engine: document.getElementById('subtitleEngine').value,
+      keyHidden: document.getElementById('googleKeyField').classList.contains('hidden')
+    })`);
+    ok(gDefault.engine === 'ai' && gDefault.keyHidden, '设置页新增字幕翻译引擎，默认使用当前 AI 模型', gDefault);
+
+    await gOpt.evaluate(`(() => {
+      const s = document.getElementById('subtitleEngine');
+      s.value = 'google-official';
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    const gOfficialUI = await gOpt.evaluate(`({
+      keyVisible: !document.getElementById('googleKeyField').classList.contains('hidden'),
+      hint: document.getElementById('subtitleEngineHint').textContent
+    })`);
+    ok(gOfficialUI.keyVisible && /Google Cloud Translation API/.test(gOfficialUI.hint), '选择 Google 官方 API 后显示 Key 输入框与官方说明', gOfficialUI);
+    const gReqBeforeMissing = googleOfficialRequests.length;
+    await gOpt.evaluate(`document.getElementById('btnTestSubtitle').click(); true`);
+    await waitFor(() => gOpt.evaluate(`document.getElementById('subtitleTestResult').textContent.indexOf('✗') >= 0`), 5000, 'google official missing key ui');
+    const gNoKey = await gOpt.evaluate(`document.getElementById('subtitleTestResult').textContent`);
+    ok(/Google Cloud Translation API Key/.test(gNoKey), 'Google 官方缺少 Key 时设置页给出提示', gNoKey);
+    ok(googleOfficialRequests.length === gReqBeforeMissing, 'Google 官方缺少 Key 时不发起请求');
+    await gOpt.evaluate(`document.getElementById('googleApiKey').value = 'g-official-e2e'; document.getElementById('btnTestSubtitle').click(); true`);
+    await waitFor(() => gOpt.evaluate(`(() => { const t = document.getElementById('subtitleTestResult').textContent; return t.indexOf('✓') >= 0 || t.indexOf('失败：') >= 0; })()`), 15000, 'google official subtitle test');
+    const gOfficialTest = await gOpt.evaluate(`document.getElementById('subtitleTestResult').textContent`);
+    ok(/✓/.test(gOfficialTest) && /Google 官方 API/.test(gOfficialTest) && /谷歌官方：/.test(gOfficialTest), '设置页「测试字幕翻译」通过 Google 官方 API 成功', gOfficialTest);
+    const gTestReq = googleOfficialRequests[googleOfficialRequests.length - 1];
+    ok(!!gTestReq && gTestReq.key === 'g-official-e2e' && gTestReq.body && gTestReq.body.target === 'zh-CN' && Array.isArray(gTestReq.body.q) && gTestReq.body.q.length === 1,
+      'Google 官方测试使用填写的 Key 与目标语言', gTestReq && { key: gTestReq.key, target: gTestReq.body && gTestReq.body.target, q: gTestReq.body && gTestReq.body.q });
+
+    await localPage.send('Page.bringToFront');
+    const asrBeforeOfficial = asrRequests.length;
+    const officialBeforeLocal = googleOfficialRequests.length;
+    await localPage.evaluate(`document.getElementById('btnStart').click(); true`);
+    await waitFor(() => localPage.evaluate(`(() => {
+      const t = document.getElementById('cueList').innerText;
+      const done = document.getElementById('status').textContent.indexOf('完成') >= 0;
+      return t.indexOf('谷歌官方：Hello from ASR') >= 0 && done && !document.getElementById('btnSrt').disabled;
+    })()`), 25000, 'local google official retranslate');
+    ok(asrRequests.length === asrBeforeOfficial, '切换 Google 官方引擎后重译复用已识别原文（不重复 ASR）', asrRequests.length - asrBeforeOfficial);
+    const gLocalReq = googleOfficialRequests[googleOfficialRequests.length - 1];
+    ok(googleOfficialRequests.length > officialBeforeLocal && !!gLocalReq && gLocalReq.body && Array.isArray(gLocalReq.body.q) && gLocalReq.body.q.indexOf('Hello from ASR') >= 0 && gLocalReq.body.target === 'zh-CN',
+      '本地视频重译调用 Google 官方 API', gLocalReq && { key: gLocalReq.key, q: gLocalReq.body && gLocalReq.body.q, target: gLocalReq.body && gLocalReq.body.target });
+    const gEngineUi = await localPage.evaluate(`({ label: document.getElementById('engineLabel').textContent, title: document.getElementById('btnEngine').title })`);
+    ok(gEngineUi.label === 'Google 官方 API' && /Google 官方 API/.test(gEngineUi.title), '本地视频工作台显示当前 Google 官方翻译引擎', gEngineUi);
+
+    const gSrtPath = path.join(dlDir, srtName);
+    try { fs.rmSync(gSrtPath, { force: true }); } catch (e) { /* ignore */ }
+    await localPage.evaluate(`document.getElementById('btnSrt').click(); true`);
+    await waitFor(() => fs.existsSync(gSrtPath), 12000, 'google official srt export');
+    await sleep(300);
+    const gSrt = fs.readFileSync(gSrtPath, 'utf8');
+    ok(/谷歌官方：Hello from ASR/.test(gSrt) && !/译:Hello from ASR/.test(gSrt), 'Google 官方译文写入导出的双语 SRT', gSrt.slice(0, 180));
+
+    await gOpt.send('Page.bringToFront');
+    await gOpt.evaluate(`(() => {
+      const s = document.getElementById('subtitleEngine');
+      s.value = 'google-web';
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    const gWebUI = await gOpt.evaluate(`({
+      keyHidden: document.getElementById('googleKeyField').classList.contains('hidden'),
+      hint: document.getElementById('subtitleEngineHint').textContent
+    })`);
+    ok(gWebUI.keyHidden && /不是 Google 官方开放 API/.test(gWebUI.hint), '选择免 Key 网页接口后隐藏 Key 并显示实验性提示', gWebUI);
+    const gWebBeforeTest = googleWebRequests.length;
+    await gOpt.evaluate(`document.getElementById('btnTestSubtitle').click(); true`);
+    await waitFor(() => gOpt.evaluate(`(() => { const t = document.getElementById('subtitleTestResult').textContent; return t.indexOf('✓') >= 0 || t.indexOf('✗') >= 0; })()`), 15000, 'google web subtitle test');
+    const gWebTest = await gOpt.evaluate(`document.getElementById('subtitleTestResult').textContent`);
+    ok(/✓/.test(gWebTest) && /Google 网页接口/.test(gWebTest) && /谷歌网页：/.test(gWebTest), '设置页「测试字幕翻译」通过 Google 网页接口成功', gWebTest);
+    ok(googleWebRequests.length > gWebBeforeTest, 'Google 网页测试实际调用 translate_a/single', googleWebRequests.slice(gWebBeforeTest));
+
+    await localPage.send('Page.bringToFront');
+    const asrBeforeWeb = asrRequests.length;
+    await localPage.evaluate(`document.getElementById('btnStart').click(); true`);
+    await waitFor(() => localPage.evaluate(`(() => {
+      const t = document.getElementById('cueList').innerText;
+      const done = document.getElementById('status').textContent.indexOf('完成') >= 0;
+      return t.indexOf('谷歌网页：Hello from ASR') >= 0 && done && !document.getElementById('btnSrt').disabled;
+    })()`), 25000, 'local google web retranslate');
+    ok(asrRequests.length === asrBeforeWeb, '切换 Google 网页接口后重译复用已识别原文（不重复 ASR）', asrRequests.length - asrBeforeWeb);
+    const gWebLocal = googleWebRequests[googleWebRequests.length - 1];
+    ok(!!gWebLocal && gWebLocal.mode === 'single' && Array.isArray(gWebLocal.texts) && gWebLocal.texts.indexOf('Hello from ASR') >= 0, '本地视频重译调用 Google 网页接口', gWebLocal && { mode: gWebLocal.mode, texts: gWebLocal.texts });
+    const gEngineUi2 = await localPage.evaluate(`document.getElementById('engineLabel').textContent`);
+    ok(gEngineUi2 === 'Google 网页接口', '本地视频工作台显示当前 Google 网页翻译引擎', gEngineUi2);
+
+    await gOpt.send('Page.bringToFront');
+    await gOpt.evaluate(`(() => {
+      const s = document.getElementById('subtitleEngine');
+      s.value = 'ai';
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      document.getElementById('btnSave').click();
+      return true;
+    })()`);
+    await waitFor(() => gOpt.evaluate(`document.getElementById('saveMsg').textContent.indexOf('已保存') >= 0`), 8000, 'reset subtitle engine to ai');
+    ok(true, 'Google 字幕翻译测试后将字幕引擎恢复为 AI 模型');
+
+    console.log('\n[E2E 10e] 设置页：WorkBuddy 本机桥接预设、模型列表与无 Key 测试连接');
     const wbOpt = track(await newPage(extUrl('src/options/options.html')));
     await waitFor(() => wbOpt.evaluate(`document.getElementById('provider') && document.getElementById('provider').value === 'custom'`), 10000, 'workbuddy options ready');
     await wbOpt.evaluate(`(() => {
