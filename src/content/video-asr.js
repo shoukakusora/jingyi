@@ -397,6 +397,9 @@
       if (!video) throw new Error('当前页面未找到正在显示的视频，请先打开并播放视频。');
       if (typeof video.captureStream !== 'function') throw new Error('当前浏览器不支持从视频捕获音频，请使用新版 Chrome / Edge。');
       const settings = await HY.getSettings();
+      if (String(settings.provider || 'deepseek') === 'workbuddy') {
+        throw new Error('WorkBuddy 本机桥接暂不支持语音识别；请在设置中切换到 DeepSeek 官方 API 后再使用视频音轨识别。');
+      }
       if (!settings.apiKey || !String(settings.apiKey).trim()) throw new Error('尚未配置 API Key：请在插件设置中填写 DeepSeek API Key。');
       let stream;
       try {

@@ -95,7 +95,7 @@
         HY.h('label', { class: 'hy-yt-toggle' }, overlayChk, HY.h('span', { text: '实时双语字幕（覆盖在视频画面上）' })),
         HY.h('div', { class: 'hy-yt-progress' }, bar),
         status,
-        HY.h('div', { class: 'hy-yt-hint', text: '模型：DeepSeek V4.1 Flash（deepseek-flash）· 首次翻译需按字幕条数逐段处理，长视频请耐心等待；同一视频与语言组合在本次会话内会复用结果。' })
+        HY.h('div', { class: 'hy-yt-hint', text: '模型由扩展设置中的 API 接入提供 · 首次翻译需按字幕条数逐段处理，长视频请耐心等待；同一视频与语言组合在本次会话内会复用结果。' })
       ));
 
     S.panel = panel;

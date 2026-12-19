@@ -3,6 +3,7 @@ importScripts('../shared/defaults.js');
 
 const DEFAULTS = self.HY_DEFAULTS;
 const langName = self.HY_LANG_NAME;
+const requiresApiKey = self.HY_REQUIRES_API_KEY || ((provider) => String(provider || 'deepseek') !== 'workbuddy');
 
 /* ============================ 基础工具 ============================ */
 
@@ -117,6 +118,14 @@ function normalizeAsrEndpoint(base) {
   return b + '/v1/tools/asr';
 }
 
+function normalizeModelsEndpoint(base) {
+  let b = String(base || '').trim().replace(/\/+$/, '');
+  if (/\/models$/i.test(b)) return b;
+  b = b.replace(/\/chat\/completions$/i, '');
+  if (/\/v\d+(beta\d*)?$/i.test(b)) return b + '/models';
+  return b + '/v1/models';
+}
+
 function mapHttpError(status, detail) {
   const d = detail ? '：' + String(detail).replace(/\s+/g, ' ').slice(0, 180) : '';
   switch (status) {
@@ -141,8 +150,9 @@ function mapHttpError(status, detail) {
  */
 async function callLLM({ messages, model, maxTokens, temperature, timeoutMs }) {
   const s = await getSettings();
-  if (!s.apiKey || !String(s.apiKey).trim()) {
-    throw new AppError('NO_API_KEY', '尚未配置 API Key：请打开插件设置，填写 DeepSeek API Key。');
+  const key = String(s.apiKey || '').trim();
+  if (!key && requiresApiKey(s.provider)) {
+    throw new AppError('NO_API_KEY', '尚未配置 API Key：请打开插件设置，填写对应接入方式的 API Key。');
   }
   if (!s.apiBase || !String(s.apiBase).trim()) {
     throw new AppError('BAD_CONFIG', '尚未配置 API 地址（Base URL）。');
@@ -150,16 +160,18 @@ async function callLLM({ messages, model, maxTokens, temperature, timeoutMs }) {
   const url = normalizeEndpoint(s.apiBase);
   const useModel = (model || s.model || DEFAULTS.model).trim();
   const thinkingOn = !!(s.thinking && !s.compatMode);
+  const workbuddyBridge = String(s.provider || 'deepseek') === 'workbuddy';
   const body = {
     model: useModel,
     messages,
     stream: false
   };
   if (!thinkingOn) {
-    body.max_tokens = maxTokens || 4096;
     const temp = temperature == null ? Number(s.temperature) : temperature;
     if (Number.isFinite(temp)) body.temperature = temp;
   }
+  // WorkBuddy 桥接后面的模型常自带推理消耗；不设置 max_tokens，交给服务端默认预算。
+  if (!thinkingOn && !workbuddyBridge) body.max_tokens = maxTokens || 4096;
   if (!s.compatMode) body.thinking = s.thinking ? { type: 'enabled' } : { type: 'disabled' };
 
   const retryable = new Set([408, 409, 429, 500, 502, 503, 504]);
@@ -169,12 +181,11 @@ async function callLLM({ messages, model, maxTokens, temperature, timeoutMs }) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs || 120000);
     try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (key) headers.Authorization = 'Bearer ' + key;
       const res = await fetch(url, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer ' + String(s.apiKey).trim()
-        },
+        headers,
         body: JSON.stringify(body),
         signal: ctrl.signal
       });
@@ -625,8 +636,11 @@ function mapAsrError(status, detail) {
  */
 async function handleAsr(msg) {
   const s = await getSettings();
+  if (String(s.provider || 'deepseek') === 'workbuddy') {
+    throw new AppError('NOT_FOUND', '当前使用 WorkBuddy 本机桥接，语音识别接口（/v1/tools/asr）暂不支持；请切换到 DeepSeek 官方 API 后再使用视频音轨识别。', 404);
+  }
   if (!s.apiKey || !String(s.apiKey).trim()) {
-    throw new AppError('NO_API_KEY', '尚未配置 API Key：请打开插件设置，填写 DeepSeek API Key。');
+    throw new AppError('NO_API_KEY', '尚未配置 API Key：请打开插件设置，填写对应接入方式的 API Key。');
   }
   if (!s.apiBase || !String(s.apiBase).trim()) throw new AppError('BAD_CONFIG', '尚未配置 API 地址（Base URL）。');
   let bytes;
@@ -683,6 +697,47 @@ async function handleAsr(msg) {
     }
   }
   throw lastErr || new AppError('UNKNOWN', '语音识别请求失败，请重试。', 0);
+}
+
+/**
+ * 读取 OpenAI 兼容的 /models 列表，供设置页的「读取模型列表」使用。
+ * 允许未填写 API Key（WorkBuddy 本机桥接通常无需 Key）。
+ */
+async function handleModels(msg) {
+  const s = await getSettings();
+  const base = String((msg && msg.apiBase != null ? msg.apiBase : s.apiBase) || '').trim();
+  if (!base) throw new AppError('BAD_CONFIG', '尚未配置 API 地址（Base URL）。');
+  const key = String((msg && msg.apiKey != null ? msg.apiKey : s.apiKey) || '').trim();
+  const url = normalizeModelsEndpoint(base);
+  const headers = {};
+  if (key) headers.Authorization = 'Bearer ' + key;
+  let res;
+  try {
+    res = await fetch(url, { headers });
+  } catch (e) {
+    throw new AppError('NETWORK', '读取模型列表失败：无法连接 API（' + ((e && e.message) || e) + '）。', 0);
+  }
+  const raw = await res.text();
+  let data = null;
+  try { data = raw ? JSON.parse(raw) : null; } catch (e) { /* ignore */ }
+  if (!res.ok) {
+    const detail = (data && data.error && (data.error.message || data.error)) || (data && data.message) || raw;
+    const d = typeof detail === 'string' ? detail : JSON.stringify(detail);
+    if (res.status === 404) {
+      throw new AppError('NOT_FOUND', '当前 API 地址不支持模型列表接口（404）；请检查 Base URL，或手动填写模型名称。' + (d ? '：' + String(d).slice(0, 180) : ''), 404);
+    }
+    throw mapHttpError(res.status, d);
+  }
+  let arr = [];
+  if (data && Array.isArray(data.data)) arr = data.data;
+  else if (data && Array.isArray(data.models)) arr = data.models;
+  else if (Array.isArray(data)) arr = data;
+  const ids = [];
+  for (const item of arr) {
+    const id = typeof item === 'string' ? item : (item && (item.id || item.name));
+    if (id && !ids.includes(String(id))) ids.push(String(id));
+  }
+  return { ok: true, models: ids.slice(0, 200), endpoint: url };
 }
 
 /* ============================ 下载 ============================ */
@@ -823,6 +878,8 @@ async function handleMessage(msg, sender) {
       return handleVision(msg);
     case 'HY_ASR':
       return handleAsr(msg);
+    case 'HY_MODELS':
+      return handleModels(msg);
     case 'HY_DOWNLOAD':
       return handleDownload(msg);
     case 'HY_OPEN': {
@@ -833,9 +890,12 @@ async function handleMessage(msg, sender) {
       const s = await getSettings();
       const t0 = Date.now();
       const reply = await callLLM({
-        messages: [{ role: 'user', content: '请只回复两个字：正常' }],
+        messages: [
+          { role: 'system', content: '你是鲸译的连接测试助手，请严格按用户要求简短回复。' },
+          { role: 'user', content: '请只回复两个字：正常' }
+        ],
         model: s.model,
-        maxTokens: 16,
+        maxTokens: 512,
         temperature: 0,
         timeoutMs: 60000
       });
@@ -869,7 +929,7 @@ async function handleMessage(msg, sender) {
   }
 }
 
-const HANDLED = new Set(['HY_TRANSLATE', 'HY_VISION', 'HY_ASR', 'HY_DOWNLOAD', 'HY_OPEN', 'HY_TEST', 'HY_YT_TRACKS', 'HY_YT_FETCH', 'HY_IMAGE_FETCH']);
+const HANDLED = new Set(['HY_TRANSLATE', 'HY_VISION', 'HY_ASR', 'HY_MODELS', 'HY_DOWNLOAD', 'HY_OPEN', 'HY_TEST', 'HY_YT_TRACKS', 'HY_YT_FETCH', 'HY_IMAGE_FETCH']);
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string' || !HANDLED.has(msg.type)) return;

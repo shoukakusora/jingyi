@@ -202,7 +202,8 @@
   async function translate() {
     if (!S.visionDataUrl || S.busy) return;
     const settings = await loadSettings();
-    if (!settings.apiKey || !String(settings.apiKey).trim()) {
+    const needsKey = self.HY_REQUIRES_API_KEY ? self.HY_REQUIRES_API_KEY(settings.provider) : true;
+    if (needsKey && (!settings.apiKey || !String(settings.apiKey).trim())) {
       toast('尚未配置 API Key：请先在扩展设置中填写', 'err', 4200);
       return;
     }

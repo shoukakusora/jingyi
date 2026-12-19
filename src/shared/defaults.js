@@ -26,6 +26,7 @@
   ];
 
   const DEFAULTS = {
+    provider: 'deepseek',         // API 接入：deepseek | workbuddy | custom
     apiBase: 'https://api.deepseek.com',
     apiKey: '',
     model: 'deepseek-flash',      // 别名，当前指向 DeepSeek-V4.1-Flash-1214
@@ -44,7 +45,12 @@
     return f ? f[1] : (code || '');
   }
 
+  function requiresApiKey(provider) {
+    return String(provider || 'deepseek') === 'deepseek';
+  }
+
   root.HY_LANGS = LANGS;
   root.HY_DEFAULTS = DEFAULTS;
   root.HY_LANG_NAME = langName;
+  root.HY_REQUIRES_API_KEY = requiresApiKey;
 })(typeof self !== 'undefined' ? self : this);

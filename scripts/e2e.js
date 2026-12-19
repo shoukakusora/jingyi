@@ -16,6 +16,7 @@ fs.mkdirSync(PROFILE, { recursive: true });
 
 const llmRequests = [];
 const asrRequests = [];
+const modelRequests = [];
 let mockDelay = 15;
 
 /* ---------- 最小 PDF 生成 ---------- */
@@ -69,7 +70,7 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       try {
         const body = JSON.parse(raw);
-        llmRequests.push({ url: req.url, body });
+        llmRequests.push({ url: req.url, body, headers: req.headers });
         const thinking = body.thinking && body.thinking.type === 'enabled';
         const reasoningTruncated = thinking && Number.isFinite(Number(body.max_tokens)) && Number(body.max_tokens) < 1024;
         setTimeout(() => send(200, 'application/json', JSON.stringify({
@@ -101,6 +102,13 @@ const server = http.createServer((req, res) => {
       })), mockDelay);
     });
     return;
+  }
+  if (req.method === 'GET' && u.pathname === '/v1/models') {
+    modelRequests.push({ headers: req.headers });
+    return send(200, 'application/json', JSON.stringify({
+      object: 'list',
+      data: [{ id: 'deepseek-v4.1-flash' }, { id: 'auto' }]
+    }));
   }
   if (u.pathname === '/test.pdf') return send(200, 'application/pdf', buildPdf());
   if (u.pathname === '/test.png') return send(200, 'image/png', PNG);
@@ -281,11 +289,20 @@ async function main() {
     ok(/鲸译/.test(info.name), '扩展名称正确');
 
     console.log('\n[E2E 2] 写入测试设置（指向 Mock API）');
-    await swEval(`chrome.storage.local.set({ settings: { apiBase: 'http://127.0.0.1:${PORT}/v1', apiKey: 'sk-e2e', model: 'deepseek-flash', visionModel: '', targetLang: 'zh-CN', pageStyle: 'border', inlineImageMode: 'image', thinking: false, compatMode: false, temperature: 0.2, batchSize: 16 } }).then(() => true)`);
+    // 首次加载未打包扩展时，onInstalled 可能稍后才写入默认设置；确认测试设置稳定生效后再继续。
+    const testSettingsExpr = `chrome.storage.local.set({ settings: { provider: 'custom', apiBase: 'http://127.0.0.1:${PORT}/v1', apiKey: 'sk-e2e', model: 'deepseek-flash', visionModel: '', targetLang: 'zh-CN', pageStyle: 'border', inlineImageMode: 'image', thinking: false, compatMode: false, temperature: 0.2, batchSize: 16 } }).then(() => true)`;
+    let settingsStreak = 0;
+    for (let i = 0; i < 10 && settingsStreak < 2; i++) {
+      await swEval(testSettingsExpr);
+      await sleep(400);
+      const saved = JSON.parse(await swEval(`chrome.storage.local.get('settings').then(o => JSON.stringify(o.settings || null))`));
+      settingsStreak = (saved && saved.provider === 'custom' && saved.apiKey === 'sk-e2e' && saved.apiBase === `http://127.0.0.1:${PORT}/v1` && saved.model === 'deepseek-flash') ? settingsStreak + 1 : 0;
+    }
+    if (settingsStreak < 2) throw new Error('测试设置未能稳定写入（可能被首次安装初始化覆盖）');
 
     console.log('\n[E2E 3] 设置页：回填、测试连接');
     const opt = track(await newPage(extUrl('src/options/options.html')));
-    await waitFor(() => opt.evaluate(`document.getElementById('apiKey') && document.getElementById('apiKey').value === 'sk-e2e'`), 20000, 'options fill');
+    await waitFor(() => opt.evaluate(`document.getElementById('apiKey') && document.getElementById('apiKey').value === 'sk-e2e'`), 30000, 'options fill');
     ok(await opt.evaluate(`document.getElementById('targetLang').options.length`) >= 20, '目标语言下拉已填充');
     ok(await opt.evaluate(`document.getElementById('apiBase').value`) === `http://127.0.0.1:${PORT}/v1`, 'Base URL 回填正确');
     await opt.evaluate(`document.getElementById('btnTest').click(); true`);
@@ -559,6 +576,49 @@ async function main() {
     await waitFor(() => asrPage.evaluate(`!document.querySelector('.hy-vasr-bar')`), 5000, 'asr bar removed again');
     res = await sendToTab('/page.html', { type: 'HY_CMD', cmd: 'toggle-video-asr' });
     ok(res && !res.ok && /未找到/.test(res.error || ''), '无视频页面返回可读错误', res);
+
+    console.log('\n[E2E 10c] 设置页：WorkBuddy 本机桥接预设、模型列表与无 Key 测试连接');
+    const wbOpt = track(await newPage(extUrl('src/options/options.html')));
+    await waitFor(() => wbOpt.evaluate(`document.getElementById('provider') && document.getElementById('provider').value === 'custom'`), 10000, 'workbuddy options ready');
+    await wbOpt.evaluate(`(() => {
+      const p = document.getElementById('provider');
+      p.value = 'workbuddy';
+      p.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    const wbPreset = await wbOpt.evaluate(`({
+      base: document.getElementById('apiBase').value,
+      model: document.getElementById('model').value,
+      compat: document.getElementById('compatMode').checked,
+      thinking: document.getElementById('thinking').checked
+    })`);
+    ok(wbPreset.base === 'http://127.0.0.1:8787/v1' && wbPreset.model === 'deepseek-v4.1-flash' && wbPreset.compat && !wbPreset.thinking,
+      '选择 WorkBuddy 后自动填入地址与模型并开启兼容模式', wbPreset);
+    await wbOpt.evaluate(`(() => {
+      document.getElementById('apiBase').value = 'http://127.0.0.1:${PORT}/v1';
+      document.getElementById('apiKey').value = '';
+      document.getElementById('btnModels').click();
+      return true;
+    })()`);
+    await waitFor(() => wbOpt.evaluate(`document.getElementById('modelPick').options.length === 3 && !document.getElementById('modelPick').classList.contains('hidden')`), 8000, 'workbuddy model list');
+    const wbModels = await wbOpt.evaluate(`Array.from(document.getElementById('modelPick').options).map(o => o.value).filter(Boolean)`);
+    ok(wbModels.join(',') === 'deepseek-v4.1-flash,auto', '「读取模型列表」填充模型下拉框', wbModels);
+    const modelReq = modelRequests[modelRequests.length - 1];
+    ok(modelReq && !modelReq.headers.authorization, 'WorkBuddy 空 Key 读取模型列表不发送 Authorization');
+    await wbOpt.evaluate(`document.getElementById('btnTest').click(); true`);
+    await waitFor(() => wbOpt.evaluate(`document.getElementById('testResult').textContent.indexOf('连接成功') >= 0 || document.getElementById('testResult').textContent.indexOf('失败') >= 0`), 12000, 'workbuddy test result');
+    const wbTestTxt = await wbOpt.evaluate(`document.getElementById('testResult').textContent`);
+    ok(/连接成功/.test(wbTestTxt) && /deepseek-v4\.1-flash/.test(wbTestTxt), 'WorkBuddy 本机桥接无 API Key 测试连接成功', wbTestTxt);
+    const wbReq = llmRequests[llmRequests.length - 1];
+    ok(wbReq && wbReq.body.model === 'deepseek-v4.1-flash' && !wbReq.headers.authorization && !('thinking' in wbReq.body),
+      'WorkBuddy 请求未发送 Authorization 与 thinking', wbReq && { model: wbReq.body.model, auth: wbReq.headers.authorization, thinking: wbReq.body.thinking });
+    const wbPop = track(await newPage(extUrl('src/popup/popup.html')));
+    await waitFor(() => wbPop.evaluate(`document.getElementById('sModel') && document.getElementById('sModel').textContent.indexOf('WorkBuddy') >= 0`), 8000, 'workbuddy popup');
+    ok(await wbPop.evaluate(`document.getElementById('keyWarn').classList.contains('hidden')`), 'WorkBuddy 无 API Key 时弹窗隐藏 Key 警告');
+    await wbPop.evaluate(`document.getElementById('qInput').value = 'WorkBuddy no key popup'; document.getElementById('btnQuick').click(); true`);
+    await waitFor(() => wbPop.evaluate(`document.getElementById('qResultText').textContent.indexOf('译:WorkBuddy no key popup') >= 0 || document.getElementById('qResultText').className.indexOf('error') >= 0`), 12000, 'workbuddy popup quick translate');
+    const wbQuick = await wbPop.evaluate(`document.getElementById('qResultText').textContent`);
+    ok(/译:WorkBuddy no key popup/.test(wbQuick), 'WorkBuddy 无 API Key 时弹窗快速翻译成功', wbQuick);
 
     console.log('\n[E2E 11] 控制台异常检查');
     let exCount = 0;

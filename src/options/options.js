@@ -3,12 +3,53 @@
   'use strict';
   const DEFAULTS = self.HY_DEFAULTS;
   const LANGS = self.HY_LANGS;
+  const REQUIRES_API_KEY = self.HY_REQUIRES_API_KEY || (() => true);
+
+  const PROVIDERS = {
+    deepseek: {
+      base: 'https://api.deepseek.com',
+      model: 'deepseek-flash',
+      compatMode: false,
+      thinking: false,
+      basePlaceholder: 'https://api.deepseek.com',
+      keyPlaceholder: 'sk-...',
+      modelPlaceholder: 'deepseek-flash',
+      providerHint: 'DeepSeek 官方 API，需要 API Key。',
+      baseHint: 'DeepSeek 官方地址 <code>https://api.deepseek.com</code> 即可（会自动补全 <code>/v1/chat/completions</code>）。无字幕视频的音轨识别会复用此地址的 <code>/v1/tools/asr</code> 接口（按音频时长计费）。',
+      keyHint: '在 platform.deepseek.com 创建。仅保存在本机浏览器存储中，不会上传到除模型 API 之外的任何地方。',
+      modelHint: '官方别名 <code>deepseek-flash</code> 当前指向 <strong>DeepSeek-V4.1-Flash-1214</strong>，调用方式与价格不变。'
+    },
+    workbuddy: {
+      base: 'http://127.0.0.1:8787/v1',
+      model: 'deepseek-v4.1-flash',
+      compatMode: true,
+      thinking: false,
+      basePlaceholder: 'http://127.0.0.1:8787/v1',
+      keyPlaceholder: '可留空（桥接使用已登录账号）',
+      modelPlaceholder: 'deepseek-v4.1-flash',
+      providerHint: '通过本机 OpenAI 兼容桥接使用已登录的 WorkBuddy 账号。请先运行 <a href="https://pypi.org/project/workbuddy2api/" target="_blank" rel="noreferrer">workbuddy2api</a>（默认 8787）或 <a href="https://github.com/hanhan1223/workbuddy-bridge" target="_blank" rel="noreferrer">workbuddy-bridge</a>（默认 8799）；扩展不会自动探测端口。语音识别（无字幕视频）暂不支持，需切回 DeepSeek 官方 API。',
+      baseHint: '默认 <code>http://127.0.0.1:8787/v1</code>（workbuddy2api）。若使用 workbuddy-bridge，请按其项目文档填写地址（默认端口 8799，常见国内版前缀为 <code>/cn/v1</code>）。会自动补全 <code>/chat/completions</code>，地址与模型仍可手动修改。',
+      keyHint: 'WorkBuddy 本机桥接通常无需 API Key，可留空；若启动桥接程序时设置了 <code>--api-key</code>，请填写相同值。',
+      modelHint: '填写桥接 <code>/v1/models</code> 返回的模型 ID，例如 <code>deepseek-v4.1-flash</code>、<code>deepseek-v4-pro</code>、<code>hy3</code>、<code>glm-5.2</code>；可点击「读取模型列表」选择。'
+    },
+    custom: {
+      basePlaceholder: 'https://api.example.com/v1',
+      keyPlaceholder: '可留空（无鉴权的本地网关）',
+      modelPlaceholder: '模型 ID',
+      providerHint: '自定义 OpenAI 兼容接口：地址、API Key 与模型均由你手动填写。API Key 可留空，此时请求不会发送 Authorization 头。',
+      baseHint: '填写 OpenAI 兼容服务的 Base URL 或完整端点；会自动补全 <code>/v1/chat/completions</code>（如 Ollama：<code>http://localhost:11434/v1</code>）。',
+      keyHint: '按服务要求填写；无鉴权的本地网关可留空，请求将不发送 Authorization 头。',
+      modelHint: '填写服务方要求的模型 ID；可点击「读取模型列表」尝试从 <code>/v1/models</code> 获取。'
+    }
+  };
 
   const $ = (id) => document.getElementById(id);
   const els = {
-    apiBase: $('apiBase'), apiKey: $('apiKey'), model: $('model'), visionModel: $('visionModel'),
+    provider: $('provider'), apiBase: $('apiBase'), apiKey: $('apiKey'), model: $('model'), visionModel: $('visionModel'),
     temperature: $('temperature'), batchSize: $('batchSize'), thinking: $('thinking'), compatMode: $('compatMode'),
     targetLang: $('targetLang'), inlineImageMode: $('inlineImageMode'),
+    providerHint: $('providerHint'), apiBaseHint: $('apiBaseHint'), apiKeyHint: $('apiKeyHint'), modelHint: $('modelHint'),
+    btnModels: $('btnModels'), modelPick: $('modelPick'), modelFetchMsg: $('modelFetchMsg'),
     btnTest: $('btnTest'), testResult: $('testResult'), btnSave: $('btnSave'), saveMsg: $('saveMsg'),
     toggleKey: $('toggleKey')
   };
@@ -19,7 +60,60 @@
     els.targetLang.appendChild(opt);
   });
 
+  function providerId(v) {
+    return (v === 'workbuddy' || v === 'custom') ? v : 'deepseek';
+  }
+
+  function inferProvider(apiBase) {
+    try {
+      const u = new URL(apiBase);
+      if (/(^|\.)deepseek\.com$/i.test(u.hostname)) return 'deepseek';
+      if (/^(127\.0\.0\.1|localhost)$/i.test(u.hostname) && (u.port === '8787' || u.port === '8799')) return 'workbuddy';
+    } catch (e) { /* ignore */ }
+    return String(apiBase || '').trim() ? 'custom' : 'deepseek';
+  }
+
+  function setModelsMsg(text, isError) {
+    els.modelFetchMsg.textContent = text || '';
+    els.modelFetchMsg.className = 'hint fetch-msg' + (isError ? ' error' : '');
+  }
+
+  function clearModels() {
+    els.modelPick.innerHTML = '';
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = '选择已读取的模型…';
+    els.modelPick.appendChild(placeholder);
+    els.modelPick.classList.add('hidden');
+    setModelsMsg('', false);
+  }
+
+  function applyProviderUI() {
+    const p = PROVIDERS[providerId(els.provider.value)] || PROVIDERS.deepseek;
+    els.providerHint.innerHTML = p.providerHint;
+    els.apiBaseHint.innerHTML = p.baseHint;
+    els.apiKeyHint.innerHTML = p.keyHint;
+    els.modelHint.innerHTML = p.modelHint;
+    els.apiBase.placeholder = p.basePlaceholder;
+    els.apiKey.placeholder = p.keyPlaceholder;
+    els.model.placeholder = p.modelPlaceholder;
+  }
+
+  function applyProviderPreset(provider) {
+    const p = PROVIDERS[provider] || PROVIDERS.deepseek;
+    if (provider === 'deepseek' || provider === 'workbuddy') {
+      els.apiBase.value = p.base;
+      els.model.value = p.model;
+      els.compatMode.checked = !!p.compatMode;
+      els.thinking.checked = !!p.thinking;
+    }
+    clearModels();
+    applyProviderUI();
+    setTest('', '');
+  }
+
   function fill(s) {
+    els.provider.value = providerId(s.provider);
     els.apiBase.value = s.apiBase || DEFAULTS.apiBase;
     els.apiKey.value = s.apiKey || '';
     els.model.value = s.model || DEFAULTS.model;
@@ -33,14 +127,19 @@
     const style = s.pageStyle || DEFAULTS.pageStyle;
     const radio = document.querySelector('input[name="pageStyle"][value="' + style + '"]');
     if (radio) radio.checked = true;
+    clearModels();
+    applyProviderUI();
   }
 
   async function load() {
     const { settings } = await chrome.storage.local.get('settings');
-    fill(Object.assign({}, DEFAULTS, settings || {}));
+    const s = Object.assign({}, DEFAULTS, settings || {});
+    if (settings && !settings.provider) s.provider = inferProvider(s.apiBase);
+    fill(s);
   }
 
   function collect() {
+    const provider = providerId(els.provider.value);
     const apiBase = els.apiBase.value.trim();
     const apiKey = els.apiKey.value.trim();
     const model = els.model.value.trim() || DEFAULTS.model;
@@ -53,7 +152,7 @@
     batchSize = Math.min(40, Math.max(4, batchSize));
     const styleEl = document.querySelector('input[name="pageStyle"]:checked');
     return {
-      apiBase, apiKey, model, visionModel, temperature, batchSize,
+      provider, apiBase, apiKey, model, visionModel, temperature, batchSize,
       thinking: els.thinking.checked,
       compatMode: els.compatMode.checked,
       targetLang: els.targetLang.value || DEFAULTS.targetLang,
@@ -105,10 +204,54 @@
     els.toggleKey.textContent = isPw ? '隐藏' : '显示';
   });
 
+  els.provider.addEventListener('change', () => {
+    const id = providerId(els.provider.value);
+    applyProviderPreset(id);
+  });
+
+  els.btnModels.addEventListener('click', async () => {
+    const apiBase = els.apiBase.value.trim();
+    if (!apiBase) { setModelsMsg('请先填写 Base URL', true); return; }
+    els.btnModels.disabled = true;
+    setModelsMsg('正在读取模型列表…', false);
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'HY_MODELS', apiBase, apiKey: els.apiKey.value.trim() });
+      if (!res || !res.ok) throw new Error((res && res.error) || '读取失败');
+      const models = Array.isArray(res.models) ? res.models.filter(Boolean) : [];
+      els.modelPick.innerHTML = '';
+      const placeholder = document.createElement('option');
+      placeholder.value = ''; placeholder.textContent = '选择已读取的模型…';
+      els.modelPick.appendChild(placeholder);
+      models.forEach((id) => {
+        const opt = document.createElement('option');
+        opt.value = id; opt.textContent = id;
+        els.modelPick.appendChild(opt);
+      });
+      if (!models.length) {
+        els.modelPick.classList.add('hidden');
+        setModelsMsg('服务返回了空模型列表，请手动填写模型名称', true);
+        return;
+      }
+      els.modelPick.classList.remove('hidden');
+      const cur = els.model.value.trim();
+      if (!cur) els.model.value = models[0];
+      const missing = !!cur && models.indexOf(cur) < 0;
+      setModelsMsg('已读取 ' + models.length + ' 个模型' + (missing ? '（当前模型不在列表中，请从下拉框选择）' : '，可在下拉框中选择'), false);
+    } catch (e) {
+      setModelsMsg('读取失败：' + ((e && e.message) || e), true);
+    } finally {
+      els.btnModels.disabled = false;
+    }
+  });
+
+  els.modelPick.addEventListener('change', () => {
+    if (els.modelPick.value) els.model.value = els.modelPick.value;
+  });
+
   els.btnTest.addEventListener('click', async () => {
     const s = await save(true);
     if (!s) return;
-    if (!s.apiKey) { setTest('请先填写 API Key', 'err'); return; }
+    if (REQUIRES_API_KEY(s.provider) && !s.apiKey) { setTest('请先填写 API Key', 'err'); return; }
     els.btnTest.disabled = true;
     setTest(s.thinking ? '正在请求模型…（深度思考模式可能需要更久）' : '正在请求模型…（首次冷启动可能需要数秒）', '');
     try {

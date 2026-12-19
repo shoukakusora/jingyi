@@ -237,7 +237,7 @@
     const closeBtn = HY.h('button', { class: 'hy-icon-btn', title: '关闭', text: '✕', onclick: removeCard });
     const body = HY.h('div', { class: 'hy-card-body' }, HY.h('div', { class: 'hy-card-loading', text: '翻译中' }));
     card = HY.h('div', { class: 'hy-card', 'data-hy': 'ui' },
-      HY.h('div', { class: 'hy-card-head' }, HY.h('span', { class: 'hy-card-title', text: '鲸译 · DeepSeek V4.1' }), closeBtn),
+      HY.h('div', { class: 'hy-card-head' }, HY.h('span', { class: 'hy-card-title', text: '鲸译 · AI 翻译' }), closeBtn),
       body);
     document.documentElement.appendChild(card);
     clampPos(card, rect.left + rect.width / 2, rect.bottom + 12);

@@ -117,6 +117,7 @@ const WAV_B64 = makeWavBase64();
   ok(!!store.settings, 'onInstalled 写入默认 settings');
   eq(store.settings.model, 'deepseek-flash', '默认模型为 deepseek-flash');
   eq(store.settings.apiBase, 'https://api.deepseek.com', '默认 Base URL');
+  eq(store.settings.provider, 'deepseek', '默认 API 接入为 DeepSeek 官方');
 
   console.log('\n[1] HY_TEST：请求格式');
   store.settings.apiKey = 'sk-test';
@@ -127,7 +128,7 @@ const WAV_B64 = makeWavBase64();
   eq(fetchCalls[0].init.headers.Authorization, 'Bearer sk-test', 'Authorization 头正确');
   eq(fetchCalls[0].body.model, 'deepseek-flash', '请求体 model = deepseek-flash');
   eq(JSON.stringify(fetchCalls[0].body.thinking), '{"type":"disabled"}', '默认关闭思考模式 thinking.type=disabled');
-  eq(fetchCalls[0].body.max_tokens, 16, '非思考模式仍携带 max_tokens');
+  eq(fetchCalls[0].body.max_tokens, 512, '非思考模式测试连接携带 max_tokens=512');
   ok(!('response_format' in fetchCalls[0].body), '未发送 response_format（降低网关兼容风险）');
 
   console.log('\n[1b] 深度思考：思维链不应挤占回复 / 译文预算');
@@ -206,6 +207,71 @@ const WAV_B64 = makeWavBase64();
   setFetch(async () => resp({ request_id: 'asr-5', duration_ms: 100 }));
   r = await send({ type: 'HY_ASR', audio: WAV_B64 });
   ok(!r.ok && r.code === 'BAD_OUTPUT', 'ASR 缺少 text 字段时返回 BAD_OUTPUT', r);
+
+  console.log('\n[1d] WorkBuddy 本机桥接：无 Key 请求与 ASR 限制');
+  const savedBridgeSettings = Object.assign({}, store.settings);
+  Object.assign(store.settings, {
+    provider: 'workbuddy', apiBase: 'http://127.0.0.1:8787/v1', apiKey: '',
+    model: 'deepseek-v4.1-flash', compatMode: true, thinking: false
+  });
+  let wbReq = null;
+  setFetch(async (url, init) => {
+    wbReq = { url, headers: init.headers, body: JSON.parse(init.body) };
+    return resp({ choices: [{ message: { content: '正常' } }] });
+  });
+  r = await send({ type: 'HY_TEST' });
+  ok(r.ok && r.reply === '正常', 'WorkBuddy 无 API Key 也能测试连接', r);
+  eq(wbReq.url, 'http://127.0.0.1:8787/v1/chat/completions', 'WorkBuddy 预设端点自动补全 /chat/completions');
+  eq(wbReq.body.model, 'deepseek-v4.1-flash', 'WorkBuddy 预设模型传递');
+  ok(!wbReq.headers.Authorization && !wbReq.headers.authorization, 'WorkBuddy 空 Key 不发送 Authorization');
+  ok(!('thinking' in wbReq.body), 'WorkBuddy 兼容模式不发送 thinking');
+  ok(!('max_tokens' in wbReq.body), 'WorkBuddy 请求不设置 max_tokens（避免模型推理截断）');
+
+  setFetch(async (url, init) => {
+    const b = JSON.parse(init.body);
+    const items = JSON.parse(b.messages[1].content).items;
+    return resp({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ items: items.map((it) => ({ i: it.i, t: '桥接译:' + it.t })) }) } }] });
+  });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['WorkBuddy hello'], scene: 'wb-test', to: 'zh-CN' });
+  ok(r.ok && r.results[0] === '桥接译:WorkBuddy hello', 'WorkBuddy 无 Key 翻译成功', r);
+
+  r = await send({ type: 'HY_ASR', audio: WAV_B64 });
+  ok(!r.ok && r.code === 'NOT_FOUND' && /WorkBuddy/.test(r.error) && /语音识别/.test(r.error), 'WorkBuddy 接入明确拒绝语音识别', r);
+
+  Object.assign(store.settings, { provider: 'custom', apiBase: 'http://localhost:11434/v1', apiKey: '', model: 'qwen3:8b', compatMode: true, thinking: false });
+  setFetch(async (url, init) => {
+    ok(url === 'http://localhost:11434/v1/chat/completions', '自定义接入补全 /v1/chat/completions');
+    ok(!init.headers.Authorization && !init.headers.authorization, '自定义接入空 Key 不发送 Authorization');
+    return resp({ choices: [{ message: { content: '本地正常' } }] });
+  });
+  r = await send({ type: 'HY_TEST' });
+  ok(r.ok && /本地正常/.test(r.reply), '自定义接入允许无 API Key', r);
+  store.settings = Object.assign({}, savedBridgeSettings);
+
+  console.log('\n[1e] HY_MODELS：读取模型列表');
+  setFetch(async (url, init) => {
+    eq(url, 'https://api.deepseek.com/v1/models', '模型列表端点 /v1/models');
+    eq(init.headers.Authorization, 'Bearer sk-test', '模型列表请求携带 Authorization');
+    return resp({ object: 'list', data: [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }, { id: 'deepseek-flash' }] });
+  });
+  r = await send({ type: 'HY_MODELS', apiBase: 'https://api.deepseek.com', apiKey: 'sk-test' });
+  ok(r.ok && r.models.join(',') === 'deepseek-flash,deepseek-v4-pro', '解析并去重模型 ID', r);
+
+  setFetch(async (url, init) => {
+    eq(url, 'http://127.0.0.1:8787/v1/models', 'WorkBuddy 桥接读取 /v1/models');
+    ok(!init.headers.Authorization && !init.headers.authorization, '空 Key 读取模型列表不发送 Authorization');
+    return resp({ object: 'list', data: [{ id: 'deepseek-v4.1-flash' }, { id: 'auto' }] });
+  });
+  r = await send({ type: 'HY_MODELS', apiBase: 'http://127.0.0.1:8787/v1', apiKey: '' });
+  ok(r.ok && r.models.join(',') === 'deepseek-v4.1-flash,auto', 'WorkBuddy 无 Key 读取模型列表', r);
+
+  setFetch(async () => resp({ object: 'list', data: [] }));
+  r = await send({ type: 'HY_MODELS', apiBase: 'https://gateway.example.com/v1/chat/completions', apiKey: 'k' });
+  eq(fetchCalls[0].url, 'https://gateway.example.com/v1/models', '完整 chat 地址可推导模型列表端点');
+
+  setFetch(async () => resp({ error: { message: 'not found' } }, 404));
+  r = await send({ type: 'HY_MODELS', apiBase: 'https://api.deepseek.com', apiKey: 'sk-test' });
+  ok(!r.ok && /模型列表/.test(r.error), '模型列表 404 返回可读提示', r);
 
   console.log('\n[2] HY_TRANSLATE：批量、去重、缓存、空文本');
   let serverCalls = 0;

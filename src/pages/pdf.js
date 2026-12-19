@@ -205,7 +205,8 @@
       els.btnTranslate.disabled = false;
       hideProgress();
       const settings = await loadSettings();
-      if (!settings.apiKey) toast('提示：尚未配置 API Key，翻译前请先到扩展设置中填写', 'warn', 4200);
+      const needsKey = self.HY_REQUIRES_API_KEY ? self.HY_REQUIRES_API_KEY(settings.provider) : true;
+      if (needsKey && (!settings.apiKey || !String(settings.apiKey).trim())) toast('提示：尚未配置 API Key，翻译前请先到扩展设置中填写', 'warn', 4200);
       else toast('已加载 ' + doc.numPages + ' 页，点击「翻译全文」开始', 'ok', 2400);
     } catch (e) {
       if (seq !== S.loadSeq) return;
@@ -417,7 +418,8 @@
   async function translateAll() {
     if (!S.doc || S.translating) return;
     const settings = await loadSettings();
-    if (!settings.apiKey || !String(settings.apiKey).trim()) {
+    const needsKey = self.HY_REQUIRES_API_KEY ? self.HY_REQUIRES_API_KEY(settings.provider) : true;
+    if (needsKey && (!settings.apiKey || !String(settings.apiKey).trim())) {
       toast('尚未配置 API Key：请打开扩展设置填写后重试', 'err', 4200);
       return;
     }

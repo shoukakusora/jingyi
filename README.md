@@ -1,6 +1,6 @@
-# 鲸译 · DeepSeek V4.1 全能翻译（浏览器扩展）
+# 鲸译 · DeepSeek / WorkBuddy 全能翻译（浏览器扩展）
 
-基于 **DeepSeek 官方 API** 的 Chrome / Edge 浏览器扩展（Manifest V3），一个插件覆盖七类翻译场景：
+支持 **DeepSeek 官方 API** 与 **WorkBuddy 本机桥接** 的 Chrome / Edge 浏览器扩展（Manifest V3），一个插件覆盖七类翻译场景：
 
 | 能力 | 使用方式 | 说明 |
 | --- | --- | --- |
@@ -14,7 +14,26 @@
 
 ---
 
-## 一、模型接入说明（DeepSeek V4.1 Flash 1214）
+## 一、模型接入说明（DeepSeek 官方 / WorkBuddy 本机桥接 / 自定义）
+
+### API 接入方式
+
+设置页的「API 接入」提供三种模式：
+
+| 接入方式 | Base URL | API Key | 说明 |
+| --- | --- | --- | --- |
+| **DeepSeek 官方 API** | `https://api.deepseek.com` | 必填 | 默认方式；详见下方 DeepSeek 说明 |
+| **WorkBuddy 本机桥接** | `http://127.0.0.1:8787/v1` | 可留空 | 通过本机 OpenAI 兼容桥接使用已登录的 WorkBuddy 账号；预设模型 `deepseek-v4.1-flash`，地址与模型仍可手动修改 |
+| **自定义 OpenAI 兼容接口** | 自填 | 可留空 | 例如 Ollama `http://localhost:11434/v1`；API Key 留空时不发送 `Authorization` |
+
+- 扩展**不负责 WorkBuddy 账号登录，也不会自动探测桥接端口**。需要先在本机运行 OpenAI 兼容桥接程序，例如 [workbuddy2api](https://pypi.org/project/workbuddy2api/)（默认监听 `8787`，Base URL 填 `http://127.0.0.1:8787/v1`）或 [workbuddy-bridge](https://github.com/hanhan1223/workbuddy-bridge)（默认端口 `8799`，国内版常见前缀 `/cn/v1`；其余路径按其项目文档填写）。
+- 选择「WorkBuddy 本机桥接」会自动填入 Base URL、预设模型 `deepseek-v4.1-flash`，并勾选「兼容模式」（不发送 `thinking` 字段）；所有字段都可手动修改。
+- 点击模型旁的「读取模型列表」会请求该服务的 `/models` 接口（自动补全为 `/v1/models`）并填充下拉框（常见模型如 `deepseek-v4.1-flash`、`deepseek-v4-pro`、`hy3`、`glm-5.2`、`auto`，具体以你的 WorkBuddy 账号和桥接返回为准）。
+- WorkBuddy 请求不设置 `max_tokens` 上限，让桥接及其背后的模型使用默认输出预算，避免内置推理消耗把最终回复截断。
+- WorkBuddy 本机桥接通常只提供 Chat Completions，**不支持**无字幕视频音轨识别所需的 `POST /v1/tools/asr`；使用「视频音轨识别」时请切回 DeepSeek 官方 API（或可提供该接口的自定义网关）。
+- 桥接程序属于第三方项目，账号登录、额度与安全策略以其文档为准。
+
+### DeepSeek 官方 API 说明
 
 - 端点：`https://api.deepseek.com`（自动补全为 `/v1/chat/completions`，OpenAI 兼容格式）
 - 模型：`deepseek-flash` —— DeepSeek 官方别名，当前即指向 **DeepSeek-V4.1-Flash-1214**（调用方式与价格不变；也可在设置里改填 `deepseek-v4-pro` 等）
@@ -34,7 +53,7 @@
 ```
 
 - 设置页可开启「深度思考模式」（`thinking.type = enabled`），或开启「兼容模式」（完全不发送 `thinking` 字段，用于第三方 OpenAI 兼容网关）。
-- 深度思考模式会自动省略 `max_tokens` 与 `temperature`：思维链 token 同样计入 `max_tokens`，若仍使用较小的输出上限（例如连接测试的 16 token），模型可能只输出 `reasoning_content`、最终 `content` 为空，导致「测试连接」失败或翻译失败。此模式下由 API 使用默认思考预算（`deepseek-flash` 默认 64K）。
+- 深度思考模式会自动省略 `max_tokens` 与 `temperature`：思维链 token 同样计入 `max_tokens`，若仍使用较小的输出上限，模型可能只输出 `reasoning_content`、最终 `content` 为空，导致「测试连接」失败或翻译失败。此模式下由 API 使用默认思考预算（`deepseek-flash` 默认 64K）。
 - 发送 400 且错误信息提到 `thinking` 时，后台会自动去掉该字段重试一次，无需手工切换。
 - API Key 仅保存在本机 `chrome.storage.local`，除模型 API 外不上传到任何服务器；仓库中不含任何密钥。
 
@@ -44,7 +63,7 @@
 
 1. 打开 `edge://extensions`（Edge）或 `chrome://extensions`（Chrome），打开右上角 **开发者模式**。
 2. 点击 **加载已解压的扩展程序**，选择本目录（包含 `manifest.json` 的文件夹）。
-3. 首次安装会自动打开设置页：填写 **API Key**（在 platform.deepseek.com 创建）→ 点击 **测试连接** → 显示「✓ 连接成功 · 模型 deepseek-flash」即完成。
+3. 首次安装会自动打开设置页：选择「API 接入」——DeepSeek 官方需填写 **API Key**；WorkBuddy 本机桥接需先启动桥接程序（API Key 可留空）→ 点击 **测试连接** → 显示「✓ 连接成功 · 模型 …」即完成。
 
 > 更新代码后，在扩展管理页点击本扩展的「重新加载」按钮，并刷新已打开的目标网页（让内容脚本重新注入）。
 
@@ -102,7 +121,7 @@ manifest.json                     MV3 清单（权限、内容脚本、命令、
 icons/icon{16,32,48,128}.png      图标
 vendor/pdfjs/                     pdf.js 3.11.174（pdf.min.js / pdf.worker.min.js）
 src/
-  shared/defaults.js              默认配置、20 种目标语言、语言名映射（三端共用）
+  shared/defaults.js              默认配置、API 接入方式 / Key 规则、20 种目标语言、语言名映射（三端共用）
   background/service-worker.js    核心后端：
                                     · DeepSeek API 客户端（端点规范化、超时、退避重试、
                                       thinking 自动降级、错误类型映射）
@@ -110,6 +129,7 @@ src/
                                       缺失项单条重试→解析失败二分降级）
                                     · 视觉识别（图片/漫画）、图片 URL 抓取转 dataURL
                                     · DeepSeek ASR 语音识别（multipart WAV 分片、错误映射、重试）
+                                    · WorkBuddy 等 OpenAI 兼容接入（可选 API Key、/models 列表读取）
                                     · YouTube 主世界轨道读取、timedtext 抓取解析（json3/XML）
                                     · UTF-8 data URL 下载、右键菜单、快捷键、页面打开
   content/ui.js                   公共层：adoptedStyleSheets 注入样式（绕过页面 CSP）、
@@ -122,7 +142,7 @@ src/
   content/mail.js                 邮件 FAB、站点选择器、长文分块、译文卡片、收起
   content/video-asr.js            无字幕视频音轨识别：采集视频音频→WAV 分片→ASR→翻译→原生双语字幕轨
   popup/                          弹窗：状态、页面/PDF/图片/视频音轨/YouTube/邮件入口、快速翻译
-  options/                        设置页：API 配置、测试连接、偏好、使用速查
+  options/                        设置页：API 接入预设（DeepSeek / WorkBuddy / 自定义）、模型列表读取、测试连接、偏好、使用速查
   pages/pdf.*                     PDF 工作台（pdf.js 渲染 + 提取 + 覆盖）
   pages/image.*                   图片/漫画工作台（输入、覆盖、导出 PNG）
 scripts/
@@ -134,7 +154,8 @@ docs/screenshots/                 截图
 ```
 
 ### 关键设计决策
-- **所有模型调用集中在 Service Worker**：内容脚本与扩展页面只通过消息协议（`HY_TRANSLATE / HY_VISION / HY_ASR / HY_DOWNLOAD / HY_YT_TRACKS / HY_YT_FETCH / HY_TEST / HY_OPEN / HY_IMAGE_FETCH`）访问后台，密钥不进入网页上下文。
+- **所有模型调用集中在 Service Worker**：内容脚本与扩展页面只通过消息协议（`HY_TRANSLATE / HY_VISION / HY_ASR / HY_MODELS / HY_DOWNLOAD / HY_YT_TRACKS / HY_YT_FETCH / HY_TEST / HY_OPEN / HY_IMAGE_FETCH`）访问后台，密钥不进入网页上下文。
+- **多 API 接入预设**：`provider` 取 `deepseek / workbuddy / custom`；DeepSeek 官方要求 API Key，WorkBuddy 本机桥接与自定义接入可留空（不发送 `Authorization` 头）。设置页只做手动预设填充与手动「读取模型列表」，不探测本机端口；WorkBuddy 预设默认开启兼容模式并不发送 `thinking`。
 - **批量 + 缓存 + 降级**：文本去重后按 `batchSize`（默认 16 条 / ≤5000 字符）分块，3 路并发；LRU 缓存键为 `目标语言|场景|原文`；模型漏条时单条重试，整块 JSON 解析失败则二分/单条降级；401/402/未配置 Key 等致命错误立即中止并给出可读中文提示。
 - **场景化提示词**：`webpage / selection / email / subtitle / pdf / general` 各有场景说明；统一要求输出 `{"items":[{"i":..,"t":".."}]}`，保留 HTML/Markdown/占位符/链接，已是目标语言则原样返回。
 - **无字幕视频音轨识别**：内容脚本在页面内用 `video.captureStream()` + Web Audio 采集当前视频音轨，约每 6 秒编码为 16 kHz 单声道 16-bit PCM WAV 交后台调用 DeepSeek ASR；转写文本进入现有翻译管线后写入浏览器原生 `TextTrack`，原生字幕在全屏下同样可见。不申请麦克风权限，也不使用 `tabCapture`。
@@ -159,21 +180,23 @@ docs/screenshots/                 截图
 
 ```bash
 # 1) Service Worker 逻辑自测（不联网，Mock fetch/chrome）
-node scripts/test_worker.js        # 87 项断言，全部通过
+node scripts/test_worker.js        # 107 项断言，全部通过
 
 # 2) 真实浏览器端到端测试（Edge headless + 本地 Mock LLM / HTTPS 字幕服务 / 临时 Profile）
-node scripts/e2e.js                # 70 项断言，全部通过
+node scripts/e2e.js                # 77 项断言，全部通过
 
 # 3) 重新生成 README 截图
 node scripts/shots.js
 ```
 
-端到端测试实际覆盖：设置页回填与「测试连接」（含深度思考模式）、弹窗状态与快速翻译、网页整页双语/划词/恢复/动态内容续译、YouTube 缺省与自动字幕轨道读取、双语 SRT 生成与下载文件名、播放器实时双语覆盖、页内图片覆盖层对齐/原文切换/直切漫画模式、邮件主题与正文卡片/收起、PDF 加载→提取 2 段→翻译覆盖→原文切换→缩放、图片工作台网址加载→图片模式→漫画模式→导出 PNG、无字幕视频音轨识别（采集合成视频音轨→16 kHz WAV 分片→Mock ASR→翻译→原生双语字幕覆盖→停止/重启）、全部页面与 Service Worker 无未捕获异常。
+端到端测试实际覆盖：设置页回填与「测试连接」（含深度思考模式、WorkBuddy 预设自动填充、模型列表读取、无 Key 连接成功与无 Key 弹窗快速翻译）、弹窗状态与快速翻译、网页整页双语/划词/恢复/动态内容续译、YouTube 缺省与自动字幕轨道读取、双语 SRT 生成与下载文件名、播放器实时双语覆盖、页内图片覆盖层对齐/原文切换/直切漫画模式、邮件主题与正文卡片/收起、PDF 加载→提取 2 段→翻译覆盖→原文切换→缩放、图片工作台网址加载→图片模式→漫画模式→导出 PNG、无字幕视频音轨识别（采集合成视频音轨→16 kHz WAV 分片→Mock ASR→翻译→原生双语字幕覆盖→停止/重启）、全部页面与 Service Worker 无未捕获异常。
 
 > 环境备注：Edge 149（`msedge.exe`）可加载未打包扩展并跑 CDP 测试；新版品牌 Chrome 已禁用命令行 `--load-extension`，仅支持扩展管理页手动「加载已解压的扩展程序」。测试脚本的下载目录指向临时 Profile，不污染用户下载目录。
 
 ### 排错
-- **「尚未配置 API Key」**：打开弹窗右上角 ⚙ → 填 Key → 测试连接。
+- **「尚未配置 API Key」**：DeepSeek 官方接入需在设置中填写 Key；WorkBuddy 本机桥接与自定义接入可留空，留空时不会发送 `Authorization`。
+- **WorkBuddy 连接失败**：先确认本机桥接已启动（如 `curl http://127.0.0.1:8787/health`），再核对设置里的 Base URL、端口和模型 ID；可用「读取模型列表」确认服务端实际暴露的模型，必要时在桥接启动参数中设置 `--api-key` 并在扩展中填写相同 Key。
+- **WorkBuddy 使用视频音轨识别报错**：WorkBuddy 本机桥接暂不提供 `/v1/tools/asr`；请切回 DeepSeek 官方 API（或支持该接口的自定义网关）后再使用音轨识别。
 - **401 / 402**：Key 无效或余额不足；**404**：检查 Base URL 与模型名；**429 / 5xx**：已自动重试，仍失败请稍后重试。
 - **模型输出无法解析**：批量会自动降级单条重试；若仍失败多为网关不兼容，可在设置里改回官方地址。
 - **深度思考模式**：首次响应会明显变慢并消耗更多 token；若仍提示「思考阶段达到输出长度上限」，请关闭深度思考或缩短单次翻译内容后重试。
@@ -189,14 +212,15 @@ node scripts/shots.js
 
 - 网页翻译按切分并保留原文 DOM，复杂布局（绝对定位文字、canvas 渲染文字、图片内文字）不会翻译；「仅译文」模式会清空块内原文文本节点（可恢复）。
 - PDF 只覆盖文字层，不重排页面；段落合并基于坐标启发式，多栏/竖排/公式密集的版面可能需要切回原文对照。
-- 图片 / 漫画覆盖块依赖模型给出的归一化坐标，气泡边缘紧贴程度取决于 `deepseek-flash` 的定位质量；非思考模式下模型返回的块数上限受 4096 token 输出限制。
+- 图片 / 漫画覆盖块依赖模型给出的归一化坐标，气泡边缘紧贴程度取决于所配置视觉模型的定位质量；非思考模式下模型返回的块数上限受 4096 token 输出限制。
 - 无字幕视频音轨识别为非流式分片方案：约每 6 秒识别一次，字幕相对说话通常有数秒延迟，句首/句尾可能跨段；只生成实时覆盖字幕，不提供离线 SRT/VTT 或本地视频文件转写；DRM/受保护内容可能无法采集音频；站点自行隐藏原生字幕轨时显示效果可能受影响。
+- WorkBuddy 接入依赖在本机运行的第三方 OpenAI 兼容桥接程序；扩展不负责安装、保活或自动探测端口，也不支持直接用 WorkBuddy 账号登录；桥接是否支持某个模型、视觉/推理能力及语音识别取决于桥接和账号权益。WorkBuddy 桥接通常不支持 `/v1/tools/asr`，视频音轨识别需使用 DeepSeek 官方 API。
 - YouTube 实时字幕依赖会话内缓存，首次翻译长视频需逐批请求；页面整页刷新后需重新点击面板。
 - 邮箱站点 DOM 经常改版，若卡片未出现在预期位置可使用通用兜底或右键「翻译选中文本」。
 - 语言跳过判断为轻量启发式（中/日/英/韩），其他语言由模型按提示词原样返回无需翻译的条目。
 
 ## 七、隐私
 
-- API Key 与设置仅存于本机浏览器存储；翻译文本、图片、字幕只会发送到你在设置中填写的模型 API 地址（默认 `https://api.deepseek.com`）。
+- API Key 与设置仅存于本机浏览器存储；翻译文本、图片、字幕只会发送到你在设置中填写的模型 API 地址（DeepSeek 官方、自定义网关或本机 WorkBuddy 桥接）。使用 WorkBuddy 本机桥接时，由该桥接程序自行决定是否转发到 WorkBuddy 服务。
 - 开启「视频音轨识别」时，约每 6 秒一段的视频音频会发送到同一模型 API 地址用于转写与翻译；扩展不调用麦克风、不持久保存音频。
 - 扩展不包含统计、埋点或第三方上报逻辑。

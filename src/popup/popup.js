@@ -100,8 +100,10 @@
   /* ---------- 渲染 ---------- */
   function renderSettings() {
     const hasKey = !!(settings.apiKey && settings.apiKey.trim());
-    els.keyWarn.classList.toggle('hidden', hasKey);
-    els.sModel.textContent = (settings.model || DEFAULTS.model) + (settings.compatMode ? ' · 兼容模式' : (settings.thinking ? ' · 深度思考' : ''));
+    const needsKey = self.HY_REQUIRES_API_KEY ? self.HY_REQUIRES_API_KEY(settings.provider) : true;
+    els.keyWarn.classList.toggle('hidden', hasKey || !needsKey);
+    const providerLabel = settings.provider === 'workbuddy' ? 'WorkBuddy · ' : '';
+    els.sModel.textContent = providerLabel + (settings.model || DEFAULTS.model) + (settings.compatMode ? ' · 兼容模式' : (settings.thinking ? ' · 深度思考' : ''));
     els.sLang.textContent = langName(settings.targetLang || DEFAULTS.targetLang) + '（' + (settings.targetLang || DEFAULTS.targetLang) + '）';
   }
 
@@ -115,6 +117,7 @@
     const url = (tab && tab.url) || '';
     const supported = isSupported(url);
     const hasKey = !!(settings.apiKey && settings.apiKey.trim());
+    const needsKey = self.HY_REQUIRES_API_KEY ? self.HY_REQUIRES_API_KEY(settings.provider) : true;
 
     if (!supported) {
       els.btnPage.disabled = true;
@@ -150,7 +153,7 @@
       els.btnMail.disabled = true;
       els.mailHint.textContent = '支持 Gmail / Outlook / QQ / 网易';
     }
-    if (!hasKey) {
+    if (needsKey && !hasKey) {
       // 仍允许点击（内容脚本会提示去设置），但给出明显提示
       els.keyWarn.classList.remove('hidden');
     }
@@ -200,6 +203,10 @@
 
   els.btnAsr.addEventListener('click', async () => {
     if (!tab || !isSupported(tab.url)) { toast('当前页面不支持音轨识别', 'err'); return; }
+    if (String(settings.provider || 'deepseek') === 'workbuddy') {
+      toast('WorkBuddy 本机桥接暂不支持语音识别，请先在设置中切换到 DeepSeek 官方 API', 'err');
+      return;
+    }
     if (!settings.apiKey || !settings.apiKey.trim()) { toast('尚未配置 API Key，请先点击右上角设置', 'err'); return; }
     els.btnAsr.disabled = true;
     try {
@@ -261,7 +268,8 @@
   async function quickTranslate() {
     const text = els.qInput.value.trim();
     if (!text) { toast('请输入要翻译的文字', 'err'); return; }
-    if (!settings.apiKey || !settings.apiKey.trim()) {
+    const needsKey = self.HY_REQUIRES_API_KEY ? self.HY_REQUIRES_API_KEY(settings.provider) : true;
+    if (needsKey && (!settings.apiKey || !settings.apiKey.trim())) {
       toast('尚未配置 API Key，请先点击右上角设置', 'err');
       return;
     }
@@ -269,7 +277,7 @@
     els.btnQuick.textContent = '翻译中…';
     els.qResult.classList.remove('hidden');
     els.qResultText.className = 'q-result-text loading';
-    els.qResultText.textContent = '正在请求 DeepSeek V4.1 Flash…';
+    els.qResultText.textContent = '正在请求模型…';
     els.btnCopy.style.display = 'none';
     try {
       const res = await chrome.runtime.sendMessage({ type: 'HY_TRANSLATE', texts: [text], scene: 'selection', to: settings.targetLang || DEFAULTS.targetLang });

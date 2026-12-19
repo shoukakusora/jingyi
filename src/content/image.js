@@ -199,7 +199,8 @@
       return;
     }
     const settings = await HY.getSettings();
-    if (!settings.apiKey) {
+    const needsKey = self.HY_REQUIRES_API_KEY ? self.HY_REQUIRES_API_KEY(settings.provider) : true;
+    if (needsKey && (!settings.apiKey || !String(settings.apiKey).trim())) {
       HY.toast('尚未配置 API Key：请点击浏览器右上角「鲸译」图标 → 设置', 'err', 4200);
       return;
     }
