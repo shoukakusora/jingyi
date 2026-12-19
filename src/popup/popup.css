@@ -102,6 +102,21 @@ button { font-family: inherit; }
 .act-main .act-arrow { font-size: 15px; opacity: .85; }
 .act-main.active { background: #0f172a; box-shadow: 0 6px 18px rgba(15, 23, 42, .3); }
 
+.act-asr {
+  flex-direction: row; align-items: center; gap: 10px;
+  padding: 9px 11px;
+  background: linear-gradient(135deg, #ecfeff, #eff6ff);
+  border: 1px solid #bae6fd;
+  box-shadow: 0 1px 3px rgba(8, 145, 178, .06);
+}
+.act-asr:hover:not(:disabled) { border-color: #38bdf8; box-shadow: 0 3px 12px rgba(8, 145, 178, .16); }
+.act-asr .act-ico { margin-bottom: 0; width: 28px; height: 28px; background: linear-gradient(135deg, #0891b2, #2563eb); font-size: 12px; }
+.act-asr .act-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.act-asr .act-t { font-size: 12.5px; color: #0f172a; }
+.act-asr .act-d { color: #0b6a87; }
+.act-asr .act-arrow { color: #0891b2; font-size: 15px; }
+.ico-asr { background: #0891b2; font-size: 12px; }
+
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
 .quick { margin: 10px 12px 0; padding: 10px 11px; background: var(--card); border-radius: 11px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04); }

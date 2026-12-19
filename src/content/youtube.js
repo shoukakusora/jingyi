@@ -160,7 +160,7 @@
       S.ui.trackSel.innerHTML = '';
       if (!S.info.tracks.length) {
         S.ui.trackSel.append(HY.h('option', { value: '', text: '无可用字幕' }));
-        setStatus('该视频没有可用字幕轨道（需作者上传字幕或开启自动字幕）', 0, 1);
+        setStatus('该视频没有可用字幕轨道；可在插件弹窗点击「视频音轨识别」，实时生成双语字幕。', 0, 1);
         return;
       }
       S.info.tracks.forEach((t, i) => {

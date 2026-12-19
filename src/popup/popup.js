@@ -10,6 +10,7 @@
     btnOptions: $('btnOptions'), keyWarn: $('keyWarn'), btnGoOptions: $('btnGoOptions'),
     sModel: $('sModel'), sLang: $('sLang'),
     btnPage: $('btnPage'), pageTitle: $('pageTitle'), pageHint: $('pageHint'),
+    btnAsr: $('btnAsr'),
     btnPdf: $('btnPdf'), pdfHint: $('pdfHint'),
     btnImage: $('btnImage'),
     btnYt: $('btnYt'), ytHint: $('ytHint'),
@@ -53,6 +54,49 @@
     }
   }
 
+  async function findVideoFrame() {
+    if (!tab || tab.id == null) return null;
+    const detect = () => {
+      const vids = Array.from(document.querySelectorAll('video'));
+      let best = null;
+      for (const v of vids) {
+        const r = v.getBoundingClientRect();
+        const area = Math.max(0, r.width) * Math.max(0, r.height);
+        if (area < 1600) continue;
+        const visible = r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+        const playing = !v.paused && !v.ended && v.readyState >= 2;
+        let score = area;
+        if (visible) score += 1e12;
+        if (playing) score += 1e9;
+        if (v.readyState >= 2) score += 1e6;
+        if (v.currentTime > 0) score += 1e4;
+        if (!best || score > best.score) best = { score, area, visible, playing };
+      }
+      return best;
+    };
+    let results;
+    try {
+      results = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: detect });
+    } catch (e) {
+      results = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, func: detect });
+    }
+    const frames = (results || []).filter((r) => r && r.result).sort((a, b) => b.result.score - a.result.score);
+    return frames[0] || null;
+  }
+
+  async function sendToVideoFrame(msg, frameId) {
+    const opts = { frameId: frameId == null ? 0 : frameId };
+    try {
+      return await chrome.tabs.sendMessage(tab.id, msg, opts);
+    } catch (e) {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id, frameIds: [opts.frameId] },
+        files: ['src/shared/defaults.js', 'src/content/ui.js', 'src/content/video-asr.js']
+      });
+      return await chrome.tabs.sendMessage(tab.id, msg, opts);
+    }
+  }
+
   /* ---------- 渲染 ---------- */
   function renderSettings() {
     const hasKey = !!(settings.apiKey && settings.apiKey.trim());
@@ -74,10 +118,12 @@
 
     if (!supported) {
       els.btnPage.disabled = true;
+      els.btnAsr.disabled = true;
       els.pageTitle.textContent = '当前页面不支持翻译';
       els.pageHint.textContent = '浏览器内置页面 / 扩展商店无法注入脚本';
     } else {
       els.btnPage.disabled = false;
+      els.btnAsr.disabled = false;
       renderPageBtn();
     }
 
@@ -149,6 +195,31 @@
       toast('无法在此页面运行：' + ((e && e.message) || e), 'err');
     } finally {
       if (isSupported(tab.url)) els.btnPage.disabled = false;
+    }
+  });
+
+  els.btnAsr.addEventListener('click', async () => {
+    if (!tab || !isSupported(tab.url)) { toast('当前页面不支持音轨识别', 'err'); return; }
+    if (!settings.apiKey || !settings.apiKey.trim()) { toast('尚未配置 API Key，请先点击右上角设置', 'err'); return; }
+    els.btnAsr.disabled = true;
+    try {
+      const frame = await findVideoFrame();
+      if (!frame) { toast('当前页面未找到可识别的视频', 'err'); return; }
+      const res = await sendToVideoFrame({ type: 'HY_CMD', cmd: 'toggle-video-asr' }, frame.frameId);
+      if (!res || !res.ok) {
+        toast((res && res.error) || '无法开启音轨识别，请刷新页面后重试', 'err');
+        return;
+      }
+      if (res.active) {
+        toast(res.pending ? '已开启，请在页面点击或播放视频以启动识别' : '已开启，数秒后显示双语字幕', 'ok');
+        window.close();
+      } else {
+        toast('已停止音轨识别', 'ok');
+      }
+    } catch (e) {
+      toast('无法开启音轨识别：' + ((e && e.message) || e), 'err');
+    } finally {
+      if (isSupported(tab.url)) els.btnAsr.disabled = false;
     }
   });
 

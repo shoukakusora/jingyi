@@ -109,6 +109,14 @@ function normalizeEndpoint(base) {
   return b + '/v1/chat/completions';
 }
 
+function normalizeAsrEndpoint(base) {
+  let b = String(base || '').trim().replace(/\/+$/, '');
+  if (/\/tools\/asr$/i.test(b)) return b;
+  b = b.replace(/\/chat\/completions$/i, '');
+  if (/\/v\d+(beta\d*)?$/i.test(b)) return b + '/tools/asr';
+  return b + '/v1/tools/asr';
+}
+
 function mapHttpError(status, detail) {
   const d = detail ? '：' + String(detail).replace(/\s+/g, ' ').slice(0, 180) : '';
   switch (status) {
@@ -527,6 +535,13 @@ function arrayBufferToBase64(buf) {
   return btoa(binary);
 }
 
+function base64ToBytes(b64) {
+  const binary = atob(String(b64 || ''));
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 
 function guessMime(url, contentType) {
@@ -581,6 +596,93 @@ async function handleVision(msg) {
   const raw = Array.isArray(data) ? data : (data.blocks || data.items || data.results || data.regions || []);
   const blocks = raw.map(normalizeBlock).filter(Boolean);
   return { ok: true, blocks, mode, to, rawCount: raw.length };
+}
+
+/* ============================ 语音识别（DeepSeek ASR） ============================ */
+
+const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
+
+function mapAsrError(status, detail) {
+  const d = detail ? '：' + String(detail).replace(/\s+/g, ' ').slice(0, 180) : '';
+  switch (status) {
+    case 400: return new AppError('BAD_REQUEST', '音频格式不受支持（400）' + d, 400);
+    case 401: return new AppError('AUTH', 'API Key 无效或已失效（401），请在设置中检查' + d, 401);
+    case 402: return new AppError('BALANCE', '账户余额不足（402），请充值后重试。', 402);
+    case 403: return new AppError('FORBIDDEN', '无权使用语音识别接口（403）' + d, 403);
+    case 404: return new AppError('NOT_FOUND', '当前 API 地址不支持语音识别接口（404），请使用 DeepSeek 官方地址 https://api.deepseek.com' + d, 404);
+    case 408: return new AppError('TIMEOUT', '音频上传超时（408），请检查网络后重试。', 408);
+    case 413: return new AppError('TOO_LARGE', '音频文件过大（413），请缩短音频后重试。', 413);
+    case 429: return new AppError('RATE_LIMIT', '语音识别请求过于频繁（429），请稍后重试。', 429);
+    case 500: case 502: case 503: case 504:
+      return new AppError('SERVER', '语音识别服务暂时不可用（' + status + '），已自动重试仍失败，请稍后再试。', status);
+    default: return new AppError('HTTP', '语音识别请求失败（' + status + '）' + d, status);
+  }
+}
+
+/**
+ * 调用 DeepSeek 语音识别接口（POST /v1/tools/asr，multipart/form-data）。
+ * Web Audio 侧把音频切成 16-bit PCM WAV 小段发送；这里负责鉴权、重试与错误映射。
+ */
+async function handleAsr(msg) {
+  const s = await getSettings();
+  if (!s.apiKey || !String(s.apiKey).trim()) {
+    throw new AppError('NO_API_KEY', '尚未配置 API Key：请打开插件设置，填写 DeepSeek API Key。');
+  }
+  if (!s.apiBase || !String(s.apiBase).trim()) throw new AppError('BAD_CONFIG', '尚未配置 API 地址（Base URL）。');
+  let bytes;
+  try { bytes = base64ToBytes(msg.audio); } catch (e) { throw new AppError('BAD_INPUT', '音频数据编码无效'); }
+  if (!bytes.byteLength) throw new AppError('BAD_INPUT', '音频内容为空');
+  if (bytes.byteLength > MAX_AUDIO_BYTES) throw new AppError('TOO_LARGE', '音频分段过大（超过 8MB），请缩短音频后重试。', 413);
+
+  const url = normalizeAsrEndpoint(s.apiBase);
+  const key = String(s.apiKey).trim();
+  const retryable = new Set([408, 429, 500, 502, 503, 504]);
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 120000);
+    try {
+      const form = new FormData();
+      form.append('file', new Blob([bytes], { type: 'audio/wav' }), 'audio.wav');
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + key },
+        body: form,
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      const raw = await res.text();
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch (e) { /* ignore */ }
+      if (!res.ok) {
+        const detail = (data && data.error && (data.error.message || data.error)) || (data && data.message) || raw;
+        const err = mapAsrError(res.status, typeof detail === 'string' ? detail : JSON.stringify(detail));
+        if (retryable.has(res.status) && attempt < 2) {
+          lastErr = err;
+          await sleep(res.status === 429 ? 1200 * (attempt + 1) : 700 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+      if (!data || typeof data.text !== 'string') throw new AppError('BAD_OUTPUT', '语音识别返回格式异常（缺少 text）', 502);
+      return {
+        ok: true,
+        text: data.text.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim(),
+        durationMs: Number(data.duration_ms) || 0,
+        endpoint: url
+      };
+    } catch (e) {
+      clearTimeout(timer);
+      if (e instanceof AppError) throw e;
+      const aborted = e && e.name === 'AbortError';
+      lastErr = new AppError('NETWORK', aborted
+        ? '语音识别超时，请检查网络后重试。'
+        : '语音识别网络请求失败：' + ((e && e.message) || e) + '。', 0);
+      if (attempt < 2) { await sleep(800 * (attempt + 1)); continue; }
+      throw lastErr;
+    }
+  }
+  throw lastErr || new AppError('UNKNOWN', '语音识别请求失败，请重试。', 0);
 }
 
 /* ============================ 下载 ============================ */
@@ -719,6 +821,8 @@ async function handleMessage(msg, sender) {
     }
     case 'HY_VISION':
       return handleVision(msg);
+    case 'HY_ASR':
+      return handleAsr(msg);
     case 'HY_DOWNLOAD':
       return handleDownload(msg);
     case 'HY_OPEN': {
@@ -765,7 +869,7 @@ async function handleMessage(msg, sender) {
   }
 }
 
-const HANDLED = new Set(['HY_TRANSLATE', 'HY_VISION', 'HY_DOWNLOAD', 'HY_OPEN', 'HY_TEST', 'HY_YT_TRACKS', 'HY_YT_FETCH', 'HY_IMAGE_FETCH']);
+const HANDLED = new Set(['HY_TRANSLATE', 'HY_VISION', 'HY_ASR', 'HY_DOWNLOAD', 'HY_OPEN', 'HY_TEST', 'HY_YT_TRACKS', 'HY_YT_FETCH', 'HY_IMAGE_FETCH']);
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string' || !HANDLED.has(msg.type)) return;

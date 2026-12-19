@@ -22,7 +22,21 @@ function resp(body, status, contentType) {
 
 let fetchImpl = async () => { throw new Error('fetch mock not set'); };
 const fetchCalls = [];
-function setFetch(fn) { fetchCalls.length = 0; fetchImpl = async (url, init) => { fetchCalls.push({ url, init, body: init && init.body ? JSON.parse(init.body) : null }); return fn(url, init); }; }
+function setFetch(fn) {
+  fetchCalls.length = 0;
+  fetchImpl = async (url, init) => {
+    let parsed = null;
+    if (init && init.body) {
+      if (typeof init.body === 'string') {
+        try { parsed = JSON.parse(init.body); } catch (e) { parsed = init.body; }
+      } else {
+        parsed = init.body;
+      }
+    }
+    fetchCalls.push({ url, init, body: parsed });
+    return fn(url, init);
+  };
+}
 
 const ev = () => ({ listeners: [], addListener(f) { this.listeners.push(f); } });
 const chrome = {
@@ -45,7 +59,7 @@ const chrome = {
 };
 
 const sandbox = {
-  console, URL, AbortController, setTimeout, clearTimeout, TextEncoder, TextDecoder, btoa, atob,
+  console, URL, AbortController, setTimeout, clearTimeout, TextEncoder, TextDecoder, btoa, atob, FormData, Blob,
   chrome,
   fetch: (url, init) => fetchImpl(url, init),
   document: { getElementById: () => null, title: 'Mock Video - YouTube' },
@@ -85,6 +99,18 @@ function ok(cond, name, extra) {
   else { fail++; console.log('  ✗ ' + name + (extra !== undefined ? ' → ' + JSON.stringify(extra) : '')); }
 }
 function eq(a, b, name) { ok(a === b, name, a === b ? undefined : { got: a, want: b }); }
+
+function makeWavBase64() {
+  const dataBytes = 3200; // 0.1 秒 16k 单声道 16-bit
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write('RIFF', 0); buf.writeUInt32LE(36 + dataBytes, 4); buf.write('WAVE', 8);
+  buf.write('fmt ', 12); buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(16000, 24); buf.writeUInt32LE(32000, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34);
+  buf.write('data', 36); buf.writeUInt32LE(dataBytes, 40);
+  for (let i = 0; i < dataBytes; i += 2) buf.writeInt16LE(Math.round(Math.sin(i / 20) * 8000), 44 + i);
+  return buf.toString('base64');
+}
+const WAV_B64 = makeWavBase64();
 
 (async () => {
   await onInstalled();
@@ -134,6 +160,52 @@ function eq(a, b, name) { ok(a === b, name, a === b ? undefined : { got: a, want
   r = await send({ type: 'HY_TEST' });
   ok(!r.ok && /思考/.test(r.error), '仅返回思维链时给出可读错误', r);
   store.settings.thinking = false;
+
+  console.log('\n[1c] HY_ASR：语音识别请求、错误与重试');
+  setFetch(async (url, init) => {
+    const form = init.body;
+    ok(form instanceof FormData, 'ASR 请求使用 multipart/form-data');
+    ok(form && typeof form.get === 'function' && form.get('file') && form.get('file').name === 'audio.wav', 'file 字段为 audio.wav');
+    ok(form && form.get('file') && form.get('file').size === Buffer.from(WAV_B64, 'base64').length, 'file 字节数与发送内容一致');
+    eq(init.method, 'POST', 'ASR 请求方法为 POST');
+    eq(init.headers.Authorization, 'Bearer sk-test', 'ASR 请求携带 Authorization');
+    ok(!init.headers['Content-Type'], 'ASR 不手动设置 Content-Type（保留 multipart boundary）');
+    return resp({ request_id: 'asr-1', text: '  Hello\n  world  ', duration_ms: 8000 });
+  });
+  r = await send({ type: 'HY_ASR', audio: WAV_B64 });
+  ok(r.ok && r.text === 'Hello world' && r.durationMs === 8000, 'ASR 返回文本并规范化空白与时长', r);
+  eq(fetchCalls[0].url, 'https://api.deepseek.com/v1/tools/asr', 'ASR 默认端点 /v1/tools/asr');
+  eq(r.endpoint, 'https://api.deepseek.com/v1/tools/asr', 'ASR 响应回传实际端点');
+
+  setFetch(async (url, init) => {
+    return resp({ request_id: 'asr-2', text: '已转写', duration_ms: 1234 });
+  });
+  store.settings.apiBase = 'https://gateway.example.com/v1/chat/completions';
+  r = await send({ type: 'HY_ASR', audio: WAV_B64 });
+  eq(fetchCalls[0].url, 'https://gateway.example.com/v1/tools/asr', '完整 chat completions 地址可推导 ASR 端点');
+  store.settings.apiBase = 'https://api.deepseek.com/v1/tools/asr';
+  r = await send({ type: 'HY_ASR', audio: WAV_B64 });
+  eq(fetchCalls[fetchCalls.length - 1].url, 'https://api.deepseek.com/v1/tools/asr', '已填完整 ASR 端点保持原样');
+  store.settings.apiBase = 'https://api.deepseek.com';
+
+  let asr401 = 0;
+  setFetch(async () => { asr401++; return resp({ error: { message: 'Invalid API key' } }, 401); });
+  r = await send({ type: 'HY_ASR', audio: WAV_B64 });
+  ok(!r.ok && r.code === 'AUTH' && /401/.test(r.error), 'ASR 401 映射为 AUTH', r);
+  eq(asr401, 1, 'ASR 401 不重试');
+
+  let asr429 = 0;
+  setFetch(async () => { asr429++; if (asr429 === 1) return resp({ error: { message: 'too many requests' } }, 429); return resp({ request_id: 'asr-3', text: '重试成功', duration_ms: 900 }); });
+  r = await send({ type: 'HY_ASR', audio: WAV_B64 });
+  ok(r.ok && asr429 === 2 && r.text === '重试成功', 'ASR 429 自动重试后成功', { r, asr429 });
+
+  setFetch(async () => resp({ request_id: 'asr-4', text: '' , duration_ms: 0 }));
+  r = await send({ type: 'HY_ASR', audio: WAV_B64 });
+  ok(r.ok && r.text === '', 'ASR 空文本（静音）正常返回', r);
+
+  setFetch(async () => resp({ request_id: 'asr-5', duration_ms: 100 }));
+  r = await send({ type: 'HY_ASR', audio: WAV_B64 });
+  ok(!r.ok && r.code === 'BAD_OUTPUT', 'ASR 缺少 text 字段时返回 BAD_OUTPUT', r);
 
   console.log('\n[2] HY_TRANSLATE：批量、去重、缓存、空文本');
   let serverCalls = 0;
@@ -292,6 +364,8 @@ function eq(a, b, name) { ok(a === b, name, a === b ? undefined : { got: a, want
   store.settings.apiKey = '';
   r = await send({ type: 'HY_TRANSLATE', texts: ['Hello'], scene: 'nokey' });
   ok(!r.ok && r.code === 'NO_API_KEY' && /API Key/.test(r.error), '未配置 Key 返回 NO_API_KEY', r);
+  r = await send({ type: 'HY_ASR', audio: WAV_B64 });
+  ok(!r.ok && r.code === 'NO_API_KEY' && /API Key/.test(r.error), 'ASR 未配置 Key 返回 NO_API_KEY', r);
   store.settings.apiKey = savedKey;
 
   console.log('\n[11] 端点规范化');

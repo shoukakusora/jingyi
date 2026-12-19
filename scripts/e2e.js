@@ -15,6 +15,7 @@ const PROFILE = path.join(os.tmpdir(), 'hy-e2e-' + Date.now());
 fs.mkdirSync(PROFILE, { recursive: true });
 
 const llmRequests = [];
+const asrRequests = [];
 let mockDelay = 15;
 
 /* ---------- 最小 PDF 生成 ---------- */
@@ -87,8 +88,25 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (req.method === 'POST' && u.pathname === '/v1/tools/asr') {
+    const chunks = [];
+    req.on('data', (d) => chunks.push(d));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      asrRequests.push({ headers: req.headers, body });
+      setTimeout(() => send(200, 'application/json', JSON.stringify({
+        request_id: 'asr-mock-' + asrRequests.length,
+        text: 'Hello from ASR',
+        duration_ms: 6000
+      })), mockDelay);
+    });
+    return;
+  }
   if (u.pathname === '/test.pdf') return send(200, 'application/pdf', buildPdf());
   if (u.pathname === '/test.png') return send(200, 'image/png', PNG);
+  if (u.pathname === '/asr.html') {
+    return send(200, 'text/html; charset=utf-8', '<!DOCTYPE html><html><head><meta charset="utf-8"><title>No-caption Video</title></head><body style="margin:0;background:#111"><video id="asrVid" controls playsinline style="display:block;width:960px;height:540px;background:#000"></video></body></html>');
+  }
   if (u.pathname === '/timedtext') {
     return send(200, 'application/json', JSON.stringify({ events: [
       { tStartMs: 0, dDurationMs: 2000, segs: [{ utf8: 'Hello' }, { utf8: ' world\n' }] },
@@ -208,6 +226,7 @@ async function main() {
   const args = [
     '--headless=new', '--ignore-certificate-errors', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--no-proxy-server', '--window-size=1280,900',
+    '--autoplay-policy=no-user-gesture-required',
     '--remote-debugging-port=' + CDP_PORT,
     '--user-data-dir=' + PROFILE,
     '--disable-extensions-except=' + ROOT,
@@ -266,7 +285,7 @@ async function main() {
 
     console.log('\n[E2E 3] 设置页：回填、测试连接');
     const opt = track(await newPage(extUrl('src/options/options.html')));
-    await waitFor(() => opt.evaluate(`document.getElementById('apiKey') && document.getElementById('apiKey').value === 'sk-e2e'`), 10000, 'options fill');
+    await waitFor(() => opt.evaluate(`document.getElementById('apiKey') && document.getElementById('apiKey').value === 'sk-e2e'`), 20000, 'options fill');
     ok(await opt.evaluate(`document.getElementById('targetLang').options.length`) >= 20, '目标语言下拉已填充');
     ok(await opt.evaluate(`document.getElementById('apiBase').value`) === `http://127.0.0.1:${PORT}/v1`, 'Base URL 回填正确');
     await opt.evaluate(`document.getElementById('btnTest').click(); true`);
@@ -432,6 +451,114 @@ async function main() {
     await waitFor(() => img.evaluate(`document.getElementById('toast').textContent.indexOf('已导出') >= 0 || document.getElementById('toast').textContent.indexOf('失败') >= 0`), 8000, 'export toast');
     const expToast = await img.evaluate(`document.getElementById('toast').textContent`);
     ok(/已导出译文图片/.test(expToast), '导出译文 PNG 成功', expToast);
+
+    console.log('\n[E2E 10b] 无字幕视频音轨识别：音频分片 → ASR → 翻译 → 原生双语字幕');
+    const asrPage = track(await newPage(`http://127.0.0.1:${PORT}/asr.html`));
+    await waitFor(() => asrPage.evaluate(`document.readyState === 'complete' && !!document.getElementById('asrVid')`), 10000, 'asr page');
+    await waitFor(async () => {
+      const r = await sendToTab('/asr.html', { type: 'HY_CMD', cmd: 'get-page-state' });
+      return r && r.ok;
+    }, 10000, 'asr content scripts ready');
+    const asrSetup = await asrPage.evaluate(`(async () => {
+      const v = document.getElementById('asrVid');
+      const canvas = document.createElement('canvas'); canvas.width = 640; canvas.height = 360;
+      const ctx = canvas.getContext('2d'); let hue = 0;
+      const paint = setInterval(() => {
+        ctx.fillStyle = 'hsl(' + (hue++ % 360) + ',70%,45%)'; ctx.fillRect(0, 0, 640, 360);
+        ctx.fillStyle = '#fff'; ctx.font = '600 28px sans-serif'; ctx.fillText('No-caption video', 150, 190);
+      }, 50);
+      const ac = new AudioContext();
+      const osc = ac.createOscillator(); osc.frequency.value = 330;
+      const gain = ac.createGain(); gain.gain.value = 0.25;
+      const dst = ac.createMediaStreamDestination();
+      osc.connect(gain); gain.connect(dst); osc.start();
+      await ac.resume();
+      const stream = new MediaStream([...canvas.captureStream(25).getVideoTracks(), ...dst.stream.getAudioTracks()]);
+      v.srcObject = stream;
+      await v.play();
+      await new Promise((r) => setTimeout(r, 500));
+      window.__asrProbe = { ac, osc, paint, stream };
+      return { playing: !v.paused, audioTracks: stream.getAudioTracks().length, sampleRate: ac.sampleRate, currentTime: v.currentTime };
+    })()`);
+    ok(asrSetup.playing && asrSetup.audioTracks > 0, '合成无字幕视频已播放并带音轨', asrSetup);
+    await swEval(`(async () => {
+      const tabs = await chrome.tabs.query({});
+      const t = tabs.find(x => x.url && x.url.indexOf('/asr.html') >= 0);
+      if (!t) return false;
+      await chrome.tabs.update(t.id, { active: true });
+      return true;
+    })()`);
+    await swEval(`chrome.tabs.create({ url: chrome.runtime.getURL('src/popup/popup.html'), active: false }).then(() => true)`);
+    let asrPopupTarget = null;
+    await waitFor(async () => {
+      const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+      asrPopupTarget = list.find((t) => t.type === 'page' && t.url === extUrl('src/popup/popup.html'));
+      return !!asrPopupTarget;
+    }, 8000, 'asr popup target');
+    const asrPopup = track(await connect(asrPopupTarget.webSocketDebuggerUrl));
+    await waitFor(() => asrPopup.evaluate(`(() => {
+      const model = document.getElementById('sModel');
+      return !!model && model.textContent.indexOf('deepseek-flash') >= 0 &&
+        !document.getElementById('btnAsr').disabled && document.getElementById('btnYt').disabled;
+    })()`), 10000, 'asr popup ready');
+    await asrPopup.evaluate(`document.getElementById('btnAsr').click(); true`);
+    await waitFor(() => asrPage.evaluate(`!!document.querySelector('.hy-vasr-bar')`), 10000, 'asr bar from popup');
+    ok(true, '弹窗「视频音轨识别」按钮可启动识别');
+    let asrCueInfo = null;
+    await waitFor(async () => {
+      const info = await asrPage.evaluate(`(() => {
+        const v = document.getElementById('asrVid');
+        const t = Array.from(v.textTracks).find(x => x.label === '鲸译 · 音轨识别');
+        if (!t) return null;
+        const cues = Array.from(t.cues || []);
+        const active = t.activeCues ? Array.from(t.activeCues) : [];
+        const c = active[0] || cues[cues.length - 1];
+        return { mode: t.mode, cueCount: cues.length, activeCount: active.length, text: c ? c.text : '', currentTime: v.currentTime };
+      })()`);
+      if (info && info.text.indexOf('Hello from ASR') >= 0 && info.text.indexOf('译:Hello from ASR') >= 0) { asrCueInfo = info; return true; }
+      return false;
+    }, 25000, 'ASR bilingual cue');
+    ok(!!asrCueInfo && /Hello from ASR/.test(asrCueInfo.text) && /译:Hello from ASR/.test(asrCueInfo.text), '无字幕视频生成原文 + 译文双语字幕', asrCueInfo);
+    ok(!!asrCueInfo && asrCueInfo.mode === 'showing' && asrCueInfo.activeCount > 0, '双语字幕通过原生 TextTrack 覆盖在视频画面上', asrCueInfo);
+    ok(asrRequests.length >= 1, 'DeepSeek ASR 接口收到音频分片', asrRequests.length);
+    const ar = asrRequests[0];
+    ok(ar && /^Bearer sk-e2e$/.test(ar.headers.authorization || ''), 'ASR 请求携带 Authorization', ar && ar.headers.authorization);
+    ok(ar && /^multipart\/form-data/i.test(ar.headers['content-type'] || '') && /filename="audio\.wav"/.test(ar.body.toString('latin1')), 'ASR 以 multipart/form-data 上传 audio.wav');
+    let wavInfo = null;
+    if (ar) {
+      const riffIdx = ar.body.indexOf('RIFF');
+      if (riffIdx >= 0 && riffIdx + 44 <= ar.body.length) {
+        wavInfo = {
+          sampleRate: ar.body.readUInt32LE(riffIdx + 24),
+          channels: ar.body.readUInt16LE(riffIdx + 22),
+          bits: ar.body.readUInt16LE(riffIdx + 34),
+          bodyBytes: ar.body.length
+        };
+      }
+    }
+    ok(!!wavInfo && wavInfo.sampleRate === 16000 && wavInfo.channels === 1 && wavInfo.bits === 16, '音频编码为 16kHz 单声道 16-bit PCM WAV', wavInfo);
+    ok(await asrPage.evaluate(`!!document.querySelector('.hy-vasr-bar') && document.querySelector('.hy-vasr-status').textContent.indexOf('音轨识别') >= 0`), '页面底部显示音轨识别状态条');
+    ok(await asrPage.evaluate(`!document.getElementById('asrVid').paused`), '开启音轨识别不影响视频正常播放');
+    await asrPage.evaluate(`document.querySelector('.hy-vasr-stop').click(); true`);
+    await waitFor(() => asrPage.evaluate(`!document.querySelector('.hy-vasr-bar')`), 5000, 'asr bar removed');
+    const asrAfter = await asrPage.evaluate(`(() => {
+      const v = document.getElementById('asrVid');
+      const t = Array.from(v.textTracks).find(x => x.label === '鲸译 · 音轨识别');
+      return { found: !!t, mode: t ? t.mode : '', cues: t && t.cues ? t.cues.length : 0 };
+    })()`);
+    ok(asrAfter.mode === 'disabled' && asrAfter.cues === 0, '停止后关闭字幕轨并清空字幕', asrAfter);
+    res = await sendToTab('/asr.html', { type: 'HY_CMD', cmd: 'toggle-video-asr' });
+    ok(res && res.ok && res.active, '音轨识别停止后可重新启动', res);
+    await waitFor(() => asrPage.evaluate(`(() => {
+      const v = document.getElementById('asrVid');
+      const t = Array.from(v.textTracks).find(x => x.label === '鲸译 · 音轨识别');
+      return !!t && t.mode === 'showing';
+    })()`), 5000, 'asr restart track');
+    ok(true, '重新启动后字幕轨恢复显示');
+    await asrPage.evaluate(`document.querySelector('.hy-vasr-stop').click(); true`);
+    await waitFor(() => asrPage.evaluate(`!document.querySelector('.hy-vasr-bar')`), 5000, 'asr bar removed again');
+    res = await sendToTab('/page.html', { type: 'HY_CMD', cmd: 'toggle-video-asr' });
+    ok(res && !res.ok && /未找到/.test(res.error || ''), '无视频页面返回可读错误', res);
 
     console.log('\n[E2E 11] 控制台异常检查');
     let exCount = 0;

@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "鲸译 · DeepSeek V4.1 全能翻译",
   "short_name": "鲸译",
-  "version": "1.0.1",
-  "description": "接入 DeepSeek-V4.1-Flash-1214（deepseek-flash）API 的翻译插件：网页、PDF、漫画、图片、YouTube 双语字幕下载与电子邮件翻译。",
+  "version": "1.1.0",
+  "description": "接入 DeepSeek-V4.1-Flash-1214（deepseek-flash）API 的翻译插件：网页、PDF、漫画、图片、无字幕视频音轨双语字幕、YouTube 字幕下载与电子邮件翻译。",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/icon16.png",
@@ -46,7 +46,8 @@
         "src/shared/defaults.js",
         "src/content/ui.js",
         "src/content/webpage.js",
-        "src/content/image.js"
+        "src/content/image.js",
+        "src/content/video-asr.js"
       ],
       "run_at": "document_idle",
       "all_frames": true
