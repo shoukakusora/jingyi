@@ -11,11 +11,6 @@
 | **YouTube 双语字幕下载** | 视频页弹窗 →「双语字幕面板」 | 读取人工/自动字幕轨 → 批量翻译 → 下载**双语 SRT / VTT** 或**仅译文 SRT**，并可开启**视频实时双语字幕** |
 | **电子邮件翻译** | Gmail / Outlook / QQ 邮箱 / 163 / 126 页面右下角「译邮件」 | 翻译邮件主题与正文为独立译文卡片，支持长文分块、复制与一键收起 |
 
-![弹窗](docs/screenshots/popup.png)
-![设置页](docs/screenshots/options.png)
-![漫画工作台](docs/screenshots/comic.png)
-![PDF 翻译](docs/screenshots/pdf.png)
-
 ---
 
 ## 一、模型接入说明（DeepSeek V4.1 Flash 1214）
