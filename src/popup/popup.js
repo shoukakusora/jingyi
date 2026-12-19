@@ -10,7 +10,7 @@
     btnOptions: $('btnOptions'), keyWarn: $('keyWarn'), btnGoOptions: $('btnGoOptions'),
     sModel: $('sModel'), sLang: $('sLang'),
     btnPage: $('btnPage'), pageTitle: $('pageTitle'), pageHint: $('pageHint'),
-    btnAsr: $('btnAsr'),
+    btnAsr: $('btnAsr'), btnLocalVideo: $('btnLocalVideo'),
     btnPdf: $('btnPdf'), pdfHint: $('pdfHint'),
     btnImage: $('btnImage'),
     btnYt: $('btnYt'), ytHint: $('ytHint'),
@@ -227,6 +227,15 @@
       toast('无法开启音轨识别：' + ((e && e.message) || e), 'err');
     } finally {
       if (isSupported(tab.url)) els.btnAsr.disabled = false;
+    }
+  });
+
+  els.btnLocalVideo.addEventListener('click', async () => {
+    try {
+      await chrome.runtime.sendMessage({ type: 'HY_OPEN', page: 'video' });
+      window.close();
+    } catch (e) {
+      toast('无法打开本地视频工作台：' + ((e && e.message) || e), 'err');
     }
   });
 

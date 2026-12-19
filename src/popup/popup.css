@@ -116,6 +116,21 @@ button { font-family: inherit; }
 .act-asr .act-d { color: #0b6a87; }
 .act-asr .act-arrow { color: #0891b2; font-size: 15px; }
 .ico-asr { background: #0891b2; font-size: 12px; }
+.video-tools { display: flex; gap: 8px; align-items: stretch; }
+.video-tools .act-asr { flex: 1; min-width: 0; }
+.act-local {
+  flex: none; width: 94px; align-items: center; justify-content: center; text-align: center;
+  gap: 2px; padding: 7px 4px;
+  background: linear-gradient(135deg, #f0fdfa, #ecfeff);
+  border: 1px solid #99f6e4;
+  box-shadow: 0 1px 3px rgba(13, 148, 136, .06);
+}
+.act-local:hover:not(:disabled) { border-color: #2dd4bf; box-shadow: 0 3px 12px rgba(13, 148, 136, .16); }
+.act-local .act-ico { margin-bottom: 0; width: 22px; height: 22px; background: linear-gradient(135deg, #0f766e, #0891b2); font-size: 11px; }
+.act-local .act-t { font-size: 11.5px; color: #0f172a; }
+.act-local .act-d { color: #0f766e; font-size: 10px; }
+.ico-local { background: #0f766e; font-size: 11px; }
+.video-tools .act { min-height: 64px; }
 
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 

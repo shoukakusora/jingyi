@@ -15,7 +15,7 @@
       keyPlaceholder: 'sk-...',
       modelPlaceholder: 'deepseek-flash',
       providerHint: 'DeepSeek 官方 API，需要 API Key。',
-      baseHint: 'DeepSeek 官方地址 <code>https://api.deepseek.com</code> 即可（会自动补全 <code>/v1/chat/completions</code>）。无字幕视频的音轨识别会复用此地址的 <code>/v1/tools/asr</code> 接口（按音频时长计费）。',
+      baseHint: 'DeepSeek 官方地址 <code>https://api.deepseek.com</code> 即可（会自动补全 <code>/v1/chat/completions</code>）。网页视频与本地视频的音轨识别会复用此地址的 <code>/v1/tools/asr</code> 接口（按音频时长计费）。',
       keyHint: '在 platform.deepseek.com 创建。仅保存在本机浏览器存储中，不会上传到除模型 API 之外的任何地方。',
       modelHint: '官方别名 <code>deepseek-flash</code> 当前指向 <strong>DeepSeek-V4.1-Flash-1214</strong>，调用方式与价格不变。'
     },
@@ -27,7 +27,7 @@
       basePlaceholder: 'http://127.0.0.1:8787/v1',
       keyPlaceholder: '可留空（桥接使用已登录账号）',
       modelPlaceholder: 'deepseek-v4.1-flash',
-      providerHint: '通过本机 OpenAI 兼容桥接使用已登录的 WorkBuddy 账号。请先运行 <a href="https://pypi.org/project/workbuddy2api/" target="_blank" rel="noreferrer">workbuddy2api</a>（默认 8787）或 <a href="https://github.com/hanhan1223/workbuddy-bridge" target="_blank" rel="noreferrer">workbuddy-bridge</a>（默认 8799）；扩展不会自动探测端口。语音识别（无字幕视频）暂不支持，需切回 DeepSeek 官方 API。',
+      providerHint: '通过本机 OpenAI 兼容桥接使用已登录的 WorkBuddy 账号。请先运行 <a href="https://pypi.org/project/workbuddy2api/" target="_blank" rel="noreferrer">workbuddy2api</a>（默认 8787）或 <a href="https://github.com/hanhan1223/workbuddy-bridge" target="_blank" rel="noreferrer">workbuddy-bridge</a>（默认 8799）；扩展不会自动探测端口。语音识别（网页无字幕视频、本地视频）暂不支持，需切回 DeepSeek 官方 API。',
       baseHint: '默认 <code>http://127.0.0.1:8787/v1</code>（workbuddy2api）。若使用 workbuddy-bridge，请按其项目文档填写地址（默认端口 8799，常见国内版前缀为 <code>/cn/v1</code>）。会自动补全 <code>/chat/completions</code>，地址与模型仍可手动修改。',
       keyHint: 'WorkBuddy 本机桥接通常无需 API Key，可留空；若启动桥接程序时设置了 <code>--api-key</code>，请填写相同值。',
       modelHint: '填写桥接 <code>/v1/models</code> 返回的模型 ID，例如 <code>deepseek-v4.1-flash</code>、<code>deepseek-v4-pro</code>、<code>hy3</code>、<code>glm-5.2</code>；可点击「读取模型列表」选择。'

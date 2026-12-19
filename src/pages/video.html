@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鲸译 · 本地视频字幕工作台</title>
+<link rel="stylesheet" href="video.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <span class="logo">鲸</span>
+    <span class="name">本地视频字幕</span>
+    <span class="badge">音轨识别</span>
+  </div>
+  <div class="tools">
+    <button id="btnOpen" class="btn">选择视频文件</button>
+    <input id="fileInput" type="file" accept="video/*,.mkv,.m4v" hidden>
+    <label class="lang-wrap">目标语言
+      <select id="langSel" class="sel" title="目标语言"></select>
+    </label>
+    <button id="btnStart" class="btn primary" disabled>识别并生成字幕</button>
+    <button id="btnStop" class="btn danger hidden">停止</button>
+  </div>
+</header>
+
+<div id="configWarn" class="banner hidden"><span id="configWarnText"></span><button id="btnConfigOptions" class="link-btn" type="button">打开设置</button></div>
+
+<div id="progress" class="progress hidden">
+  <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
+  <div id="progressText" class="progress-text">准备中…</div>
+</div>
+
+<main class="stage">
+  <section id="empty" class="empty">
+    <div class="empty-card">
+      <div class="empty-ico">视</div>
+      <h2>把本地视频拖到这里，或点击「选择视频文件」</h2>
+      <p>从本地视频中解码音轨并调用语音识别，自动生成 <strong>双语 SRT / VTT</strong> 字幕；只会上传音频分段用于识别，不上传视频画面。</p>
+      <p class="small">支持浏览器可解码的常见视频（如 MP4 / WebM；MOV / MKV 等取决于浏览器支持）。字幕时间轴按语音停顿估算，视频越长处理时间与 API 用量越高。</p>
+      <div class="empty-btns">
+        <button id="btnEmptyOpen" class="btn primary">选择本地视频</button>
+        <span>也可以直接把文件拖入本窗口</span>
+      </div>
+      <div class="empty-hint">需要配置或切换 API 接入？<button id="btnOptions" class="link-btn">打开设置</button></div>
+    </div>
+  </section>
+
+  <section id="workspace" class="workspace hidden">
+    <div class="preview-col">
+      <div class="preview-card">
+        <video id="preview" controls playsinline></video>
+        <div id="videoFallback" class="video-fallback hidden">当前浏览器无法预览此视频，但仍会尝试从音频生成字幕并导出。</div>
+      </div>
+    </div>
+    <aside class="side-col">
+      <div class="panel">
+        <div class="file-name" id="fileName"></div>
+        <div class="file-meta" id="fileMeta"></div>
+        <div class="status-line" id="status">选择文件后点击「识别并生成字幕」</div>
+        <div class="exports">
+          <div class="exports-title">导出离线字幕</div>
+          <div class="export-btns">
+            <button id="btnSrt" class="btn" disabled>双语 SRT</button>
+            <button id="btnVtt" class="btn" disabled>双语 VTT</button>
+            <button id="btnTrSrt" class="btn" disabled>仅译文 SRT</button>
+          </div>
+          <div class="hint" id="exportHint">完整识别并翻译全部片段后可导出。</div>
+        </div>
+      </div>
+      <div class="panel cues-panel">
+        <div class="cues-head"><span>字幕片段</span><span id="cueCount" class="muted">0 条</span></div>
+        <div class="cue-list" id="cueList"></div>
+      </div>
+    </aside>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+<script src="../shared/defaults.js"></script>
+<script src="video.js"></script>
+</body>
+</html>

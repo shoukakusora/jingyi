@@ -40,14 +40,21 @@
     <span class="act-arrow">→</span>
   </button>
 
-  <button id="btnAsr" class="act act-asr" disabled>
-    <span class="act-ico ico-asr">音</span>
-    <span class="act-txt">
-      <span class="act-t">视频音轨识别</span>
-      <span class="act-d">无字幕视频 · 实时双语字幕（按音频计费）</span>
-    </span>
-    <span class="act-arrow">→</span>
-  </button>
+  <div class="video-tools">
+    <button id="btnAsr" class="act act-asr" disabled>
+      <span class="act-ico ico-asr">音</span>
+      <span class="act-txt">
+        <span class="act-t">视频音轨识别</span>
+        <span class="act-d">实时双语 · 按音频计费</span>
+      </span>
+      <span class="act-arrow">→</span>
+    </button>
+    <button id="btnLocalVideo" class="act act-local" title="上传本地视频，识别音轨并导出离线双语 SRT / VTT">
+      <span class="act-ico ico-local">视</span>
+      <span class="act-t">本地视频</span>
+      <span class="act-d">SRT / VTT</span>
+    </button>
+  </div>
 
   <div class="grid2">
     <button id="btnPdf" class="act">
@@ -90,7 +97,7 @@
 </section>
 
 <footer class="ft">
-  <span id="ver">v1.2.0</span>
+  <span id="ver">v1.3.0</span>
   <span>API Key 仅保存在本机</span>
 </footer>
 

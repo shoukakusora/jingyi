@@ -328,6 +328,7 @@ async function main() {
     const pop = track(await newPage(extUrl('src/popup/popup.html')));
     await waitFor(() => pop.evaluate(`document.getElementById('sModel') && document.getElementById('sModel').textContent.indexOf('deepseek-flash') >= 0`), 8000, 'popup status');
     ok(await pop.evaluate(`document.getElementById('keyWarn').classList.contains('hidden')`), '配置 Key 后隐藏警告条');
+    ok(await pop.evaluate(`!!document.getElementById('btnLocalVideo') && !document.getElementById('btnLocalVideo').disabled`), '弹窗显示本地视频字幕入口');
     await pop.evaluate(`document.getElementById('qInput').value = 'Hello popup translator'; document.getElementById('btnQuick').click(); true`);
     await waitFor(() => pop.evaluate(`document.getElementById('qResultText').textContent.indexOf('译:Hello popup translator') >= 0`), 12000, 'popup quick translate');
     ok(true, '弹窗快速翻译返回译文');
@@ -577,7 +578,93 @@ async function main() {
     res = await sendToTab('/page.html', { type: 'HY_CMD', cmd: 'toggle-video-asr' });
     ok(res && !res.ok && /未找到/.test(res.error || ''), '无视频页面返回可读错误', res);
 
-    console.log('\n[E2E 10c] 设置页：WorkBuddy 本机桥接预设、模型列表与无 Key 测试连接');
+    console.log('\n[E2E 10c] 本地视频工作台：上传视频、识别、翻译并导出离线 SRT / VTT');
+    const localPage = track(await newPage(extUrl('src/pages/video.html')));
+    await waitFor(() => localPage.evaluate(`document.readyState === 'complete' && !!document.getElementById('langSel') && document.getElementById('langSel').options.length >= 20`), 10000, 'local video page ready');
+    const localGenerated = await localPage.evaluate(`(async () => {
+      const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 180;
+      const ctx = canvas.getContext('2d'); let hue = 0;
+      const paint = setInterval(() => { ctx.fillStyle = 'hsl(' + (hue++ % 360) + ',70%,45%)'; ctx.fillRect(0, 0, 320, 180); }, 50);
+      const ac = new AudioContext();
+      const osc = ac.createOscillator(); osc.frequency.value = 330;
+      const gain = ac.createGain(); gain.gain.value = 0;
+      const dst = ac.createMediaStreamDestination();
+      const t0 = ac.currentTime + 0.05;
+      gain.gain.setValueAtTime(0, t0);
+      gain.gain.setValueAtTime(0.2, t0 + 0.15);
+      gain.gain.setValueAtTime(0, t0 + 1.35);
+      gain.gain.setValueAtTime(0.2, t0 + 2.35);
+      gain.gain.setValueAtTime(0, t0 + 3.55);
+      osc.connect(gain); gain.connect(dst); osc.start();
+      await ac.resume();
+      const stream = new MediaStream([...canvas.captureStream(25).getVideoTracks(), ...dst.stream.getAudioTracks()]);
+      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus' : 'video/webm';
+      const rec = new MediaRecorder(stream, { mimeType: mime }); const chunks = [];
+      rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      const stopped = new Promise((r) => { rec.onstop = r; });
+      rec.start(); setTimeout(() => rec.stop(), 4000); await stopped;
+      clearInterval(paint); try { osc.stop(); } catch (e) {}
+      const blob = new Blob(chunks, { type: 'video/webm' });
+      const file = new File([blob], 'local-test.webm', { type: 'video/webm' });
+      const dt = new DataTransfer(); dt.items.add(file);
+      const input = document.getElementById('fileInput');
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      try { await ac.close(); } catch (e) {}
+      return { size: file.size, mime };
+    })()`);
+    ok(localGenerated && localGenerated.size > 5000, '本地视频工作台：生成带音轨的测试视频并注入上传', localGenerated);
+    await waitFor(() => localPage.evaluate(`!document.getElementById('workspace').classList.contains('hidden') && !document.getElementById('btnStart').disabled`), 8000, 'local video loaded');
+    const asrBeforeLocal = asrRequests.length;
+    await localPage.evaluate(`document.getElementById('btnStart').click(); true`);
+    await waitFor(() => localPage.evaluate(`(() => { const t = document.getElementById('status').textContent; return t.indexOf('完成') >= 0 || t.indexOf('失败') >= 0; })()`), 30000, 'local video processed');
+    const localStatus = await localPage.evaluate(`document.getElementById('status').textContent`);
+    ok(/完成/.test(localStatus) && /生成/.test(localStatus), '本地视频工作台识别并翻译完成', localStatus);
+    ok(asrRequests.length - asrBeforeLocal >= 2, '本地视频音轨按多个片段上传 ASR', asrRequests.length - asrBeforeLocal);
+    let localWav = null;
+    const arLocal = asrRequests[asrBeforeLocal];
+    if (arLocal) {
+      const riffIdx = arLocal.body.indexOf('RIFF');
+      if (riffIdx >= 0 && riffIdx + 44 <= arLocal.body.length) {
+        localWav = {
+          sampleRate: arLocal.body.readUInt32LE(riffIdx + 24),
+          channels: arLocal.body.readUInt16LE(riffIdx + 22),
+          bits: arLocal.body.readUInt16LE(riffIdx + 34),
+          auth: arLocal.headers.authorization || ''
+        };
+      }
+    }
+    ok(!!localWav && localWav.sampleRate === 16000 && localWav.channels === 1 && localWav.bits === 16 && localWav.auth === 'Bearer sk-e2e', '本地视频发送 16kHz 单声道 16-bit WAV 分段并携带 Authorization', localWav);
+    const localInfo = await localPage.evaluate(`(() => {
+      const v = document.getElementById('preview');
+      const t = Array.from(v.textTracks).find(x => x.label === '鲸译 · 双语字幕');
+      return {
+        cues: t && t.cues ? t.cues.length : 0,
+        mode: t ? t.mode : '',
+        exports: [document.getElementById('btnSrt').disabled, document.getElementById('btnVtt').disabled, document.getElementById('btnTrSrt').disabled],
+        rows: document.querySelectorAll('.cue-item').length,
+        rowsText: document.getElementById('cueList').innerText.slice(0, 700)
+      };
+    })()`);
+    ok(localInfo.cues >= 2 && localInfo.mode === 'showing', '本地视频预览挂载原生双语字幕轨（多片段）', localInfo);
+    ok(localInfo.rows >= 2 && /Hello from ASR/.test(localInfo.rowsText) && /译:Hello from ASR/.test(localInfo.rowsText), '字幕片段列表展示多段原文与译文', localInfo);
+    ok(localInfo.exports.join(',') === 'false,false,false', '识别翻译完成后导出按钮启用', localInfo.exports);
+    await localPage.evaluate(`document.getElementById('btnSrt').click(); document.getElementById('btnVtt').click(); document.getElementById('btnTrSrt').click(); true`);
+    const dlDir = path.join(PROFILE, 'downloads');
+    const srtName = 'local-test.zh-CN.bilingual.srt';
+    const vttName = 'local-test.zh-CN.bilingual.vtt';
+    const trName = 'local-test.zh-CN.translated.srt';
+    await waitFor(() => fs.existsSync(path.join(dlDir, srtName)) && fs.existsSync(path.join(dlDir, vttName)) && fs.existsSync(path.join(dlDir, trName)), 12000, 'local subtitle downloads');
+    await sleep(300);
+    const srtText = fs.readFileSync(path.join(dlDir, srtName), 'utf8');
+    const vttText = fs.readFileSync(path.join(dlDir, vttName), 'utf8');
+    const trText = fs.readFileSync(path.join(dlDir, trName), 'utf8');
+    ok(/Hello from ASR/.test(srtText) && /译:Hello from ASR/.test(srtText) && /-->/.test(srtText), '导出双语 SRT 包含时间轴、原文与译文', srtText.slice(0, 160));
+    ok(/^WEBVTT/.test(vttText) && /Hello from ASR/.test(vttText) && /译:Hello from ASR/.test(vttText), '导出双语 VTT 格式正确', vttText.slice(0, 160));
+    const trLines = trText.split(/\r?\n/).map((l) => l.trim());
+    ok(trLines.includes('译:Hello from ASR') && !trLines.includes('Hello from ASR') && /-->/.test(trText), '导出仅译文 SRT 不包含原文行', trText.slice(0, 160));
+
+    console.log('\n[E2E 10d] 设置页：WorkBuddy 本机桥接预设、模型列表与无 Key 测试连接');
     const wbOpt = track(await newPage(extUrl('src/options/options.html')));
     await waitFor(() => wbOpt.evaluate(`document.getElementById('provider') && document.getElementById('provider').value === 'custom'`), 10000, 'workbuddy options ready');
     await wbOpt.evaluate(`(() => {
@@ -619,6 +706,9 @@ async function main() {
     await waitFor(() => wbPop.evaluate(`document.getElementById('qResultText').textContent.indexOf('译:WorkBuddy no key popup') >= 0 || document.getElementById('qResultText').className.indexOf('error') >= 0`), 12000, 'workbuddy popup quick translate');
     const wbQuick = await wbPop.evaluate(`document.getElementById('qResultText').textContent`);
     ok(/译:WorkBuddy no key popup/.test(wbQuick), 'WorkBuddy 无 API Key 时弹窗快速翻译成功', wbQuick);
+    const wbVideo = track(await newPage(extUrl('src/pages/video.html')));
+    await waitFor(() => wbVideo.evaluate(`!document.getElementById('configWarn').classList.contains('hidden') && document.getElementById('configWarnText').textContent.indexOf('WorkBuddy') >= 0`), 8000, 'local video workbuddy warning');
+    ok(true, 'WorkBuddy 模式下本地视频工作台提示语音识别不支持');
 
     console.log('\n[E2E 11] 控制台异常检查');
     let exCount = 0;

@@ -92,6 +92,7 @@ chrome.commands.onCommand.addListener(async (cmd) => {
 const PAGE_MAP = {
   pdf: 'src/pages/pdf.html',
   image: 'src/pages/image.html',
+  video: 'src/pages/video.html',
   options: 'src/options/options.html'
 };
 

@@ -55,7 +55,7 @@ const chrome = {
       try { return [{ result: o.func() }]; } catch (e) { return [{ result: { error: String(e) } }]; }
     }
   },
-  tabs: { async query() { return [{ id: 1 }]; }, async create(o) { return { id: 2, url: o.url }; }, async sendMessage() { return {}; } }
+  tabs: { created: [], async query() { return [{ id: 1 }]; }, async create(o) { this.created.push(o); return { id: 2, url: o.url }; }, async sendMessage() { return {}; } }
 };
 
 const sandbox = {
@@ -447,6 +447,10 @@ const WAV_B64 = makeWavBase64();
   console.log('\n[12] HY_OPEN 打开工作台页面');
   r = await send({ type: 'HY_OPEN', page: 'pdf', url: 'https://example.com/a.pdf' });
   ok(r.ok && r.tabId === 2, '打开 PDF 工作台标签页', r);
+  r = await send({ type: 'HY_OPEN', page: 'video' });
+  ok(r.ok && r.tabId === 2, '打开本地视频字幕工作台标签页', r);
+  const videoTab = chrome.tabs.created[chrome.tabs.created.length - 1];
+  ok(videoTab && /\/src\/pages\/video\.html$/.test(videoTab.url || ''), 'HY_OPEN 的 video 路由指向本地视频工作台', videoTab && videoTab.url);
 
   console.log(`\n===== 结果：通过 ${pass} 项，失败 ${fail} 项 =====`);
   process.exit(fail ? 1 : 0);
