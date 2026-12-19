@@ -1,6 +1,6 @@
 # 鲸译 · DeepSeek / WorkBuddy / Google 翻译（浏览器扩展）
 
-支持 **DeepSeek 官方 API**、**WorkBuddy 本机桥接**，并可选 **Google 翻译** 作为视频字幕翻译引擎的 Chrome / Edge 浏览器扩展（Manifest V3），一个插件覆盖八类翻译场景：
+基于deepseek生成的支持 **DeepSeek 官方 API**、**WorkBuddy 本机桥接**，并可选 **Google 翻译** 作为视频字幕翻译引擎的 Chrome / Edge 浏览器扩展（Manifest V3），一个插件覆盖八类翻译场景：
 
 | 能力 | 使用方式 | 说明 |
 | --- | --- | --- |
