@@ -4,7 +4,7 @@
 
   const DEFAULTS = self.HY_DEFAULTS || {};
   const LANGS = self.HY_LANGS || [];
-  const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'google-official' || v === 'google-web') ? v : 'ai');
+  const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'deepseek' || v === 'google-official' || v === 'google-web') ? v : 'ai');
   const normalizeAsrEngine = self.HY_NORMALIZE_ASR_ENGINE || ((v) => v === 'builtin' ? 'builtin' : 'api');
   const normalizeAsrLang = self.HY_NORMALIZE_ASR_LANG || ((v) => String(v || 'auto'));
   const requiresApiKey = self.HY_REQUIRES_API_KEY || ((provider) => String(provider || 'deepseek') === 'deepseek');
@@ -88,6 +88,7 @@
   }
 
   function engineShortLabel(engine) {
+    if (engine === 'deepseek') return 'DeepSeek API';
     if (engine === 'google-official') return 'Google 官方 API';
     if (engine === 'google-web') return 'Google 网页接口';
     return '当前 AI 模型';
@@ -530,6 +531,9 @@
     if (asrEngine === 'builtin' && engine === 'ai' && modelKeyRequired && !hasModelKey) {
       warnings.push('字幕翻译使用当前 AI 模型，尚未配置 API Key；请填写 Key，或改选 Google 字幕翻译引擎（官方 / 网页接口）。');
     }
+    if (engine === 'deepseek' && !hasModelKey) {
+      warnings.push('已选择 DeepSeek API 字幕翻译，但上方「模型 API」尚未填写 API Key；请在最上面的 API Key 填写 DeepSeek Key（无需重复填写），或改用其他字幕翻译引擎。');
+    }
     if (engine === 'google-official' && !String(s.googleApiKey || '').trim()) {
       warnings.push('已选择 Google 官方字幕翻译，但尚未填写 Google Cloud Translation API Key；请打开设置填写，或改用其他字幕翻译引擎。');
     }
@@ -651,6 +655,10 @@
     }
     if (engine === 'ai' && modelKeyRequired && !hasModelKey) {
       const msg = '字幕翻译使用当前 AI 模型，尚未配置 API Key；请在设置中填写 Key，或改用 Google 字幕翻译引擎。';
+      setStatus(msg, 'err'); showToast(msg, 'err', 4200); return;
+    }
+    if (engine === 'deepseek' && !hasModelKey) {
+      const msg = '已选择 DeepSeek API 字幕翻译，但上方「模型 API」尚未填写 API Key；请在最上面的 API Key 填写 DeepSeek Key（无需重复填写），或改用其他字幕翻译引擎。';
       setStatus(msg, 'err'); showToast(msg, 'err', 4200); return;
     }
     if (engine === 'google-official' && !String(settings.googleApiKey || '').trim()) {

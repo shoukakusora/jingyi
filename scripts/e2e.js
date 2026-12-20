@@ -808,6 +808,53 @@ async function main() {
     const gEngineUi2 = await localPage.evaluate(`document.getElementById('engineLabel').textContent`);
     ok(gEngineUi2 === 'Google 网页接口', '本地视频工作台显示当前 Google 网页翻译引擎', gEngineUi2);
 
+    // DeepSeek API 字幕翻译引擎：直接复用顶部「模型 API」的 Base URL / API Key / 主模型，无需重复填写
+    await gOpt.send('Page.bringToFront');
+    await gOpt.evaluate(`(() => {
+      const s = document.getElementById('subtitleEngine');
+      s.value = 'deepseek';
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    const gDsUI = await gOpt.evaluate(`({
+      engine: document.getElementById('subtitleEngine').value,
+      keyHidden: document.getElementById('googleKeyField').classList.contains('hidden'),
+      hint: document.getElementById('subtitleEngineHint').textContent
+    })`);
+    ok(gDsUI.engine === 'deepseek' && gDsUI.keyHidden && /DeepSeek API/.test(gDsUI.hint) && /复用上方/.test(gDsUI.hint) && /无需/.test(gDsUI.hint),
+      '字幕引擎新增 DeepSeek API 选项：不显示额外 Key 输入（直接复用顶部填写）', gDsUI);
+    const dsGoogleBefore = googleOfficialRequests.length + googleWebRequests.length;
+    const dsTestBefore = llmRequests.length;
+    await gOpt.evaluate(`document.getElementById('btnTestSubtitle').click(); true`);
+    await waitFor(() => gOpt.evaluate(`(() => { const t = document.getElementById('subtitleTestResult').textContent; return t.indexOf('✓') >= 0 || t.indexOf('✗') >= 0 || t.indexOf('失败：') >= 0; })()`), 15000, 'deepseek subtitle test');
+    const gDsTest = await gOpt.evaluate(`document.getElementById('subtitleTestResult').textContent`);
+    ok(/✓/.test(gDsTest) && /DeepSeek API/.test(gDsTest) && /译:Hello, this is a subtitle test\./.test(gDsTest),
+      '设置页「测试字幕翻译」通过 DeepSeek API 引擎成功（无独立 Key 输入）', gDsTest);
+    const gDsTestReq = llmRequests[llmRequests.length - 1];
+    ok(llmRequests.length > dsTestBefore && !!gDsTestReq && gDsTestReq.url === '/v1/chat/completions' && /^Bearer sk-e2e$/.test(gDsTestReq.headers.authorization || '') && gDsTestReq.body && gDsTestReq.body.model === 'deepseek-flash',
+      'DeepSeek 字幕测试直接复用顶部 API Key / Base URL / 主模型', gDsTestReq && { url: gDsTestReq.url, auth: gDsTestReq.headers.authorization, model: gDsTestReq.body && gDsTestReq.body.model });
+    ok(googleOfficialRequests.length + googleWebRequests.length === dsGoogleBefore, 'DeepSeek 字幕引擎不调用 Google 翻译接口');
+
+    const dsPop = track(await newPage(extUrl('src/popup/popup.html')));
+    await waitFor(() => dsPop.evaluate(`document.getElementById('sSubtitle') && document.getElementById('sSubtitle').textContent === 'DeepSeek API'`), 10000, 'deepseek popup status');
+    ok(true, '弹窗状态显示当前字幕引擎为 DeepSeek API');
+
+    await localPage.send('Page.bringToFront');
+    const dsAsrBefore = asrRequests.length;
+    const dsLocalBefore = llmRequests.length;
+    await localPage.evaluate(`document.getElementById('btnStart').click(); true`);
+    await waitFor(() => localPage.evaluate(`(() => {
+      const t = document.getElementById('cueList').innerText;
+      const done = document.getElementById('status').textContent.indexOf('完成') >= 0;
+      return t.indexOf('译:Hello from ASR') >= 0 && done && !document.getElementById('btnSrt').disabled;
+    })()`), 25000, 'local deepseek retranslate');
+    ok(asrRequests.length === dsAsrBefore, '切换 DeepSeek API 字幕引擎后重译复用已识别原文（不重复 ASR）', asrRequests.length - dsAsrBefore);
+    const dsLocalReq = llmRequests[llmRequests.length - 1];
+    ok(llmRequests.length > dsLocalBefore && !!dsLocalReq && dsLocalReq.url === '/v1/chat/completions' && /^Bearer sk-e2e$/.test(dsLocalReq.headers.authorization || '') && dsLocalReq.body && dsLocalReq.body.model === 'deepseek-flash',
+      '本地视频重译通过 DeepSeek API 请求并复用顶部 Key / Base URL / 主模型', dsLocalReq && { url: dsLocalReq.url, auth: dsLocalReq.headers.authorization, model: dsLocalReq.body && dsLocalReq.body.model });
+    const dsEngineUi = await localPage.evaluate(`document.getElementById('engineLabel').textContent`);
+    ok(dsEngineUi === 'DeepSeek API', '本地视频工作台显示当前 DeepSeek API 字幕引擎', dsEngineUi);
+
     await gOpt.send('Page.bringToFront');
     await gOpt.evaluate(`(() => {
       const s = document.getElementById('subtitleEngine');

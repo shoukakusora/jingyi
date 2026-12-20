@@ -5,7 +5,7 @@
   const LANGS = self.HY_LANGS;
   const ASR_LANGS = self.HY_ASR_LANGS || [['auto', '自动检测']];
   const REQUIRES_API_KEY = self.HY_REQUIRES_API_KEY || (() => true);
-  const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'google-official' || v === 'google-web') ? v : 'ai');
+  const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'deepseek' || v === 'google-official' || v === 'google-web') ? v : 'ai');
   const normalizeAsrEngine = self.HY_NORMALIZE_ASR_ENGINE || ((v) => v === 'builtin' ? 'builtin' : 'api');
   const normalizeAsrLang = self.HY_NORMALIZE_ASR_LANG || ((v) => String(v || 'auto'));
 
@@ -13,6 +13,10 @@
     ai: {
       label: '当前 AI 模型',
       hint: '本地视频与网页视频音轨识别后的字幕翻译，继续使用上方「模型 API」的当前配置（DeepSeek / WorkBuddy / 自定义）。'
+    },
+    deepseek: {
+      label: 'DeepSeek API',
+      hint: 'DeepSeek API 字幕翻译：直接复用上方「模型 API」中填写的 Base URL、API Key 与主模型（按 DeepSeek Chat Completions 请求发送），无需在字幕引擎里重复填写 Key，也不会额外保存第二份 Key。请确保上方填写的是 DeepSeek 官方 API（或 DeepSeek 兼容接口）并已填写 API Key；若上方使用 WorkBuddy 本机桥接，请改选「当前 AI 模型」。'
     },
     'google-official': {
       label: 'Google 官方 API',
@@ -243,6 +247,7 @@
     if (!/^https?:\/\/[^\s/]+/i.test(s.apiBase)) return 'Base URL 需以 http:// 或 https:// 开头，例如 https://api.deepseek.com';
     if (!s.model) return '请填写模型名称，例如 deepseek-flash';
     if (s.subtitleEngine === 'google-official' && !s.googleApiKey) return '已选择 Google 官方字幕翻译，请填写 Google Cloud Translation API Key（或改用其他字幕翻译引擎）';
+    if (s.subtitleEngine === 'deepseek' && !s.apiKey) return '已选择 DeepSeek API 字幕翻译，请先在上方「模型 API → API Key」填写 DeepSeek API Key（无需重复填写，字幕引擎直接复用顶部填写的 Key）';
     return '';
   }
 

@@ -151,8 +151,8 @@ function mapHttpError(status, detail) {
  * 深度思考：思维链 token 也计入 max_tokens。思考模式下不发送 max_tokens / temperature，
  * 交由 API 使用默认思考预算（DeepSeek 默认 64K），避免过小的上限截断思维链、导致最终回复为空。
  */
-async function callLLM({ messages, model, maxTokens, temperature, timeoutMs }) {
-  const s = await getSettings();
+async function callLLM({ messages, model, maxTokens, temperature, timeoutMs, settings }) {
+  const s = settings || await getSettings();
   const key = String(s.apiKey || '').trim();
   if (!key && requiresApiKey(s.provider)) {
     throw new AppError('NO_API_KEY', '尚未配置 API Key：请打开插件设置，填写对应接入方式的 API Key。');
@@ -362,7 +362,8 @@ async function translateChunk(chunk, ctx) {
     model: s.model,
     maxTokens,
     temperature: Number(s.temperature),
-    timeoutMs: 120000
+    timeoutMs: 120000,
+    settings: s
   });
   const out = parseTranslation(content, chunk.length);
   if (out.every((v) => v == null)) throw new AppError('BAD_OUTPUT', '模型未返回可解析的 JSON', 502);
@@ -418,7 +419,7 @@ async function translateChunkSafe(chunk, ctx) {
 /* ============================ Google 翻译（视频字幕翻译引擎） ============================ */
 
 function subtitleEngineOf(v) {
-  return (v === 'google-official' || v === 'google-web') ? v : 'ai';
+  return (v === 'deepseek' || v === 'google-official' || v === 'google-web') ? v : 'ai';
 }
 
 function googleOfficialEndpoint() {
@@ -709,10 +710,16 @@ async function translateTexts(texts, opts) {
   if (!uniq.length) return results;
 
   const translated = new Map();
-  if (engine !== 'ai') {
+  if (engine === 'google-official' || engine === 'google-web') {
     const out = await googleTranslateTexts(uniq, { engine, from, to, settings: s });
     uniq.forEach((t, i) => { if (out[i] != null && out[i] !== '') translated.set(t, out[i]); });
   } else {
+    // DeepSeek API 字幕引擎：复用顶部「模型 API」的 Base URL / API Key / 主模型，不另设 Key 字段；
+    // 按 DeepSeek 官方 Chat Completions 语义请求（工作台/弹窗已校验顶部 Key 与提示）。
+    if (engine === 'deepseek' && !String(s.apiKey || '').trim()) {
+      throw new AppError('NO_API_KEY', '已选择 DeepSeek API 字幕翻译，但上方「模型 API」尚未填写 API Key；请在最上面的 API Key 输入框填写 DeepSeek Key（无需重复填写，字幕引擎直接复用），或改用其他字幕翻译引擎。');
+    }
+    const callSettings = engine === 'deepseek' ? Object.assign({}, s, { provider: 'deepseek' }) : s;
     const maxItems = clamp(4, 40, Number(s.batchSize) || 16);
     const maxChars = 5000;
     const chunks = [];
@@ -725,7 +732,7 @@ async function translateTexts(texts, opts) {
     }
     if (cur.length) chunks.push(cur);
 
-    const ctx = { from, to, scene, settings: s };
+    const ctx = { from, to, scene, settings: callSettings };
     let next = 0;
     const worker = async () => {
       while (next < chunks.length) {

@@ -144,6 +144,7 @@
         <label for="subtitleEngine">字幕翻译引擎</label>
         <select id="subtitleEngine">
           <option value="ai">当前 AI 模型（DeepSeek / WorkBuddy / 自定义）</option>
+          <option value="deepseek">DeepSeek API（直接复用顶部 API Key / Base URL / 模型）</option>
           <option value="google-official">Google 翻译 · 官方 Cloud Translation API</option>
           <option value="google-web">Google 翻译 · 免 Key 网页接口（实验性）</option>
         </select>
@@ -227,7 +228,7 @@
         <li><strong>YouTube 双语字幕</strong>：在 YouTube 视频页打开弹窗 →「打开双语字幕面板」，下载双语 SRT / VTT，或开启视频实时双语覆盖。</li>
         <li><strong>本地视频字幕</strong>：弹窗 →「本地视频」上传视频文件，识别音轨并翻译，可预览双语字幕并导出离线双语 SRT / VTT 或仅译文 SRT。</li>
         <li><strong>语音识别（ASR）</strong>：在「语音识别引擎」选择「接入 API」（DeepSeek <code>/v1/tools/asr</code>，按音频时长计费、需 API Key）或「内置 Whisper Base」（本地离线，多语言，需加载约 100 MB 模型，不耗额度、不上传音频）。内置模式可配合 WorkBuddy 桥接或无 Key 的 Google 网页字幕翻译工作；可在设置页点击「测试内置 ASR」验证。</li>
-        <li><strong>Google 字幕翻译（可选）</strong>：在「视频字幕翻译引擎」中切换。官方 Cloud Translation API 需要 Google Cloud API Key；免 Key 网页接口为零配置实验选项，可能限流或失效。仅作用于本地视频与网页视频音轨识别的字幕翻译，ASR 由所选语音识别引擎完成。</li>
+        <li><strong>字幕翻译引擎</strong>：在「视频字幕翻译引擎」中切换。选择 <strong>DeepSeek API</strong> 时直接复用上方「模型 API」里填写的 Base URL、API Key 与主模型，无需重复填写 Key（请确保上方为 DeepSeek 官方或 DeepSeek 兼容接口）；也可选择当前 AI 模型（WorkBuddy / 自定义）、Google 官方 Cloud Translation API（需要 Google Cloud API Key）或免 Key 网页接口（实验性，可能限流或失效）。仅作用于本地视频与网页视频音轨识别的字幕翻译，ASR 由所选语音识别引擎完成。</li>
         <li><strong>WorkBuddy 接入</strong>：先在本机运行 WorkBuddy 的 OpenAI 兼容桥接（如 <code>workbuddy2api</code>，默认 <code>http://127.0.0.1:8787/v1</code>），再在「API 接入」选择「WorkBuddy 本机桥接」；通常无需 API Key。API 语音识别不支持时，可在「语音识别引擎」改用内置 Whisper。</li>
         <li><strong>邮件翻译</strong>：Gmail / Outlook / QQ 邮箱 / 163 / 126 页面右下角「译邮件」按钮，翻译主题与正文，可随时收起。</li>
       </ul>

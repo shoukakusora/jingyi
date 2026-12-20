@@ -4,7 +4,7 @@
   const DEFAULTS = self.HY_DEFAULTS;
   const LANGS = self.HY_LANGS;
   const langName = self.HY_LANG_NAME;
-  const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'google-official' || v === 'google-web') ? v : 'ai');
+  const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'deepseek' || v === 'google-official' || v === 'google-web') ? v : 'ai');
   const normalizeAsrEngine = self.HY_NORMALIZE_ASR_ENGINE || ((v) => v === 'builtin' ? 'builtin' : 'api');
 
   const $ = (id) => document.getElementById(id);
@@ -103,11 +103,14 @@
   function renderSettings() {
     const hasKey = !!(settings.apiKey && settings.apiKey.trim());
     const needsKey = self.HY_REQUIRES_API_KEY ? self.HY_REQUIRES_API_KEY(settings.provider) : true;
-    els.keyWarn.classList.toggle('hidden', hasKey || !needsKey);
-    if (els.keyWarnText && !hasKey && needsKey) {
+    const subEngineForWarn = normalizeSubtitleEngine(settings.subtitleEngine);
+    const keyRelevant = needsKey || subEngineForWarn === 'deepseek';
+    els.keyWarn.classList.toggle('hidden', hasKey || !keyRelevant);
+    if (els.keyWarnText && !hasKey && keyRelevant) {
       const asrEngineForWarn = normalizeAsrEngine(settings.asrEngine);
-      const subEngineForWarn = normalizeSubtitleEngine(settings.subtitleEngine);
-      if (asrEngineForWarn === 'builtin' && subEngineForWarn !== 'ai') {
+      if (subEngineForWarn === 'deepseek') {
+        els.keyWarnText.textContent = '尚未配置 API Key：DeepSeek API 字幕翻译直接复用顶部「模型 API」的 API Key，请在最上面的 API Key 输入框填写（无需重复填写）。';
+      } else if (asrEngineForWarn === 'builtin' && subEngineForWarn !== 'ai') {
         els.keyWarnText.textContent = '尚未配置 API Key：视频字幕可用内置 ASR + Google 字幕翻译；网页 / PDF / 图片等其他 AI 翻译暂不可用。';
       } else if (asrEngineForWarn === 'builtin') {
         els.keyWarnText.textContent = '尚未配置 API Key：AI 字幕翻译不可用；可改用内置 ASR + Google 字幕翻译（免 Key 网页接口）。';
@@ -121,7 +124,8 @@
     if (els.sAsr) els.sAsr.textContent = asrEngine === 'builtin' ? '内置 Whisper（本地）' : 'API 接入（/v1/tools/asr）';
     if (els.asrHint) els.asrHint.textContent = asrEngine === 'builtin' ? '实时双语 · 本地识别不计费' : '实时双语 · 按音频时长计费';
     const subtitleEngine = normalizeSubtitleEngine(settings.subtitleEngine);
-    els.sSubtitle.textContent = subtitleEngine === 'google-official' ? 'Google 官方 API' : (subtitleEngine === 'google-web' ? 'Google 网页接口' : '当前 AI 模型');
+    els.sSubtitle.textContent = subtitleEngine === 'deepseek' ? 'DeepSeek API'
+      : (subtitleEngine === 'google-official' ? 'Google 官方 API' : (subtitleEngine === 'google-web' ? 'Google 网页接口' : '当前 AI 模型'));
     els.sLang.textContent = langName(settings.targetLang || DEFAULTS.targetLang) + '（' + (settings.targetLang || DEFAULTS.targetLang) + '）';
   }
 
@@ -171,7 +175,7 @@
       els.btnMail.disabled = true;
       els.mailHint.textContent = '支持 Gmail / Outlook / QQ / 网易';
     }
-    if (needsKey && !hasKey) {
+    if ((needsKey || normalizeSubtitleEngine(settings.subtitleEngine) === 'deepseek') && !hasKey) {
       // 仍允许点击（内容脚本会提示去设置），但给出明显提示
       els.keyWarn.classList.remove('hidden');
     }
@@ -235,6 +239,10 @@
     const needsModelKey = self.HY_REQUIRES_API_KEY ? self.HY_REQUIRES_API_KEY(provider) : provider === 'deepseek';
     if (subtitleEngine === 'ai' && needsModelKey && !hasKey) {
       toast('字幕翻译使用当前 AI 模型，尚未配置 API Key；请填写 Key，或改用 Google 字幕翻译引擎', 'err');
+      return;
+    }
+    if (subtitleEngine === 'deepseek' && !hasKey) {
+      toast('已选择 DeepSeek API 字幕翻译：请先在上方「模型 API」填写 API Key（无需重复填写，字幕引擎直接复用）', 'err');
       return;
     }
     if (subtitleEngine === 'google-official' && !String(settings.googleApiKey || '').trim()) {

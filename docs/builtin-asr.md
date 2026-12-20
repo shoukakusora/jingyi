@@ -1,6 +1,6 @@
-# 内置 Whisper 离线 ASR 设计与验证（v1.5.0）
+# 内置 Whisper 离线 ASR 设计与验证（v1.5.0 起，v1.6.0 更新）
 
-本文记录鲸译 `v1.5.0` 新增「内置 Whisper 本地语音识别（ASR）」的设计、离线保证、配置方式、验证结果与已知限制。
+本文记录鲸译 `v1.5.0` 新增「内置 Whisper 本地语音识别（ASR）」的设计、离线保证、配置方式、验证结果与已知限制；`v1.6.0` 在字幕翻译引擎中新增 **DeepSeek API** 选项（直接复用顶部「模型 API」的 Base URL / API Key / 主模型，无独立 Key 输入框），相关校验、测试与计数已同步更新到本文。
 
 ## 1. 目标与范围
 
@@ -125,6 +125,8 @@ Whisper 的多语言识别需要指定 `language`。本实现：
 | ASR = `builtin` | 不检查 provider、不要求 API Key，不显示相关警告 |
 | 字幕翻译 = `ai`，provider = DeepSeek，无 Key | 阻止并提示填 Key 或改用 Google 字幕翻译（与 ASR 引擎无关） |
 | 字幕翻译 = `ai`，provider = WorkBuddy / 自定义 | 允许无 Key（沿用原翻译管线行为） |
+| 字幕翻译 = `deepseek`，顶部 API Key 为空 | 阻止并提示在最上方「模型 API → API Key」填写（无需重复填写，字幕引擎直接复用；与 ASR 引擎无关） |
+| 字幕翻译 = `deepseek`，顶部已填 Key | 直接使用顶部 Base URL / API Key / 主模型（按 DeepSeek Chat Completions 请求），不显示额外 Key 输入框 |
 | 字幕翻译 = `google-official`，无 Google Key | 阻止并提示（与 ASR 引擎无关） |
 | 字幕翻译 = `google-web` | 不需要 Key |
 
@@ -132,7 +134,7 @@ Whisper 的多语言识别需要指定 `language`。本实现：
 
 ## 5. 验证
 
-### 5.1 单元测试（`node scripts/test_worker.js`，176 / 176 通过）
+### 5.1 单元测试（`node scripts/test_worker.js`，184 / 184 通过）
 
 新增覆盖：
 
@@ -141,9 +143,10 @@ Whisper 的多语言识别需要指定 `language`。本实现：
 - 离屏请求透传 `audio`、`sourceLang`（设置值/显式覆盖）、`session`；响应返回规范化文本、模型/设备、语言、`detected`、耗时。
 - 离屏错误映射为 `BUILTIN_ASR_ERROR`；空音频、非 RIFF/WAV 在 Service Worker 层即返回 `BAD_INPUT` 且不发送到离屏；离屏文档创建失败给出可读错误。
 - WAV 解码：16k 单声道 0.1s → 1600 采样；8k 双声道重采样/降混为 16k 单声道 1600 采样、均值 0.375；短数据/缺 `fmt` 被拒绝。
-- 原有 145 项（DeepSeek ASR API、Google 翻译引擎、翻译管线、YouTube、PDF 等）全部保持通过。
+- 原有测试（DeepSeek ASR API、Google 翻译引擎、翻译管线、YouTube、PDF、内置 Whisper ASR 等）全部保持通过。
+- v1.6.0 新增：`normalizeSubtitleEngine('deepseek')`；DeepSeek API 字幕引擎复用顶部 Base URL / API Key / 主模型与温度/兼容模式；顶部为 WorkBuddy 预设但填了 Key 时强制 DeepSeek 请求语义；顶部缺少 Key 时返回 `NO_API_KEY` 并提示去最上面填写且不发起请求；`engine=deepseek` 仅作用于 subtitle 场景，网页等其他翻译仍走顶部 AI 配置。
 
-### 5.2 Edge 端到端测试（`node scripts/e2e.js`，129 / 129 通过）
+### 5.2 Edge 端到端测试（`node scripts/e2e.js`，137 / 137 通过）
 
 在 Edge 149 headless（`--disable-gpu`，WASM 单线程）中**真实加载本地 q8 模型并推理**，非 Mock：
 
@@ -151,7 +154,8 @@ Whisper 的多语言识别需要指定 `language`。本实现：
 - 自动语言检测：向 `HY_ASR` 发送中文示例 WAV，`sourceLang:'auto'`，返回 `language:'zh'`、`detected:true`、`model:'whisper-base'`，文本包含「大家好」。
 - 本地视频：浏览器内用示例语音生成带音轨 WebM 并上传；在 WorkBuddy 无 Key、AI 字幕翻译（Mock）配置下，设置显示无警告；内置 Whisper 成功识别真实语音，生成双语字幕轨与行列表、导出按钮启用；全程 `asrRequests`（DeepSeek `/v1/tools/asr`）数量不变，且 WorkBuddy Mock 收到翻译请求（无 Authorization）。
 - 网页视频音轨识别：在 `/asr.html` 以循环英文语音流替换测试视频音轨；弹窗显示「内置 Whisper（本地）」与本地提示；点击「视频音轨识别」启动后由内置 Whisper 实时生成双语字幕（含原文关键词与 `译:` 前缀），不调用 DeepSeek ASR，可正常停止。
-- 原有 108 项 E2E 全部保持通过（包括 PDF/YouTube/Google 引擎等，新增 CSP 未影响现有页面）。
+- 原有 E2E 全部保持通过（包括 PDF/YouTube/Google 引擎/内置 Whisper ASR 等，新增 CSP 未影响现有页面）。
+- v1.6.0 新增：设置页字幕引擎下拉出现 DeepSeek API 选项、不显示额外 Key 输入且说明复用顶部填写；点击「测试字幕翻译」通过 DeepSeek API 引擎请求 Mock `/v1/chat/completions` 并携带顶部 `Bearer sk-e2e` 与主模型 `deepseek-flash`；不调用 Google 接口；弹窗显示 DeepSeek API；本地视频工作台切换 DeepSeek API 后重译复用已识别原文（不重复 ASR）并请求顶部配置。
 
 ### 5.3 开发机实测（同一台机器，Edge 149 headless，WASM 单线程）
 
@@ -190,7 +194,19 @@ Whisper 的多语言识别需要指定 `language`。本实现：
 
 运行时不从网络获取上述组件；升级模型/运行时需同步更新 `vendor/asr/`、本文件与 `THIRD_PARTY.md`，并重新执行完整测试。
 
-## 9. 修改文件清单（v1.5.0）
+## 9. 修改文件清单
+
+### v1.6.0（DeepSeek API 字幕翻译引擎）
+
+- `src/shared/defaults.js`：`normalizeSubtitleEngine` 接受 `deepseek`。
+- `src/background/service-worker.js`：`callLLM` 支持显式设置上下文；`translateChunk` 透传；`translateTexts` 为 `deepseek` 走 AI 分支并强制 `provider='deepseek'`，沿用顶部 `apiBase/apiKey/model`，独立缓存键 `deepseek|…`，缺少顶部 Key 返回 `NO_API_KEY` 并提示去顶部填写。
+- `src/options/options.html` / `options.js`：字幕翻译引擎下拉新增 `DeepSeek API（直接复用顶部 API Key / Base URL / 模型）`；说明与校验；不新增 Key 输入框。
+- `src/popup/popup.js`：状态显示 DeepSeek API；Key 警告与音轨识别启动前校验覆盖 `deepseek` 需要顶部 Key 的情况。
+- `src/pages/video.js`、`src/content/video-asr.js`：引擎标签、配置警告与启动前校验；`deepseek` 需要顶部 Key。
+- `scripts/test_worker.js`、`scripts/e2e.js`：新增 DeepSeek 字幕引擎单元/端到端用例（184 / 137）。
+- `README.md`、`docs/google-translate-integration.md`、`docs/builtin-asr.md`：文档更新。
+
+### v1.5.0（内置 Whisper 离线 ASR）
 
 - `manifest.json`：版本 1.5.0、`offscreen` 权限、扩展页面 CSP `'wasm-unsafe-eval'`、描述。
 - `src/shared/defaults.js`：`asrEngine` / `asrLang` 默认值、`ASR_LANGS`、`normalizeAsrEngine` / `normalizeAsrLang`。

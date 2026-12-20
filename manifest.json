@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "鲸译 · DeepSeek V4.1 全能翻译",
   "short_name": "鲸译",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "支持 DeepSeek / WorkBuddy / Google 字幕翻译与内置 Whisper 离线 ASR：网页、PDF、漫画、图片、视频音轨与离线字幕、YouTube 字幕、邮件翻译。",
   "minimum_chrome_version": "116",
   "content_security_policy": {

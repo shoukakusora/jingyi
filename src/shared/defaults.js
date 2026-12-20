@@ -55,7 +55,7 @@
     apiKey: '',
     asrEngine: 'api',             // 视频音轨语音识别：api（DeepSeek /v1/tools/asr）| builtin（内置 Whisper 本地）
     asrLang: 'auto',              // 内置 ASR 源语言：auto（自动检测）或 Whisper 语言代码（zh / en / ja ...）
-    subtitleEngine: 'ai',         // 视频字幕翻译引擎：ai（当前模型）| google-official | google-web
+    subtitleEngine: 'ai',         // 视频字幕翻译引擎：ai（当前模型）| deepseek（复用顶部 DeepSeek/兼容 API 配置）| google-official | google-web
     googleApiKey: '',             // Google Cloud Translation API Key（仅 google-official 需要）
     model: 'deepseek-flash',      // 别名，当前指向 DeepSeek-V4.1-Flash-1214
     visionModel: '',              // 留空 = 与主模型相同（deepseek-flash 支持图像理解）
@@ -78,7 +78,7 @@
   }
 
   function normalizeSubtitleEngine(v) {
-    return (v === 'google-official' || v === 'google-web') ? v : 'ai';
+    return (v === 'deepseek' || v === 'google-official' || v === 'google-web') ? v : 'ai';
   }
 
   function normalizeAsrEngine(v) {

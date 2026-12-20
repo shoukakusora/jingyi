@@ -661,6 +661,52 @@ const WAV_B64 = makeWavBase64();
   delete sandbox.__HY_GOOGLE_OFFICIAL_BASE__;
   delete sandbox.__HY_GOOGLE_WEB_BASE__;
 
+  console.log('\n[11c] 视频字幕 DeepSeek API 引擎：直接复用顶部 Base URL / API Key / 主模型');
+  const beforeDeepseek = Object.assign({}, store.settings);
+  eq(sandbox.HY_NORMALIZE_SUBTITLE_ENGINE('deepseek'), 'deepseek', 'normalizeSubtitleEngine 接受 deepseek');
+  Object.assign(store.settings, {
+    provider: 'deepseek', apiBase: 'https://top-deepseek.test/v1', apiKey: 'sk-top-ds', model: 'deepseek-top-model',
+    compatMode: false, thinking: false, subtitleEngine: 'deepseek', googleApiKey: '', batchSize: 16, temperature: 0.2
+  });
+  let dsReq = null;
+  setFetch(async (url, init) => {
+    dsReq = { url, init, body: JSON.parse(init.body) };
+    const items = JSON.parse(dsReq.body.messages[1].content).items;
+    return resp({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ items: items.map((it) => ({ i: it.i, t: 'DS顶部译:' + it.t })) }) } }] });
+  });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['DeepSeek subtitle line', 'DeepSeek subtitle line'], scene: 'subtitle', to: 'zh-CN', engine: 'deepseek' });
+  ok(r.ok && r.engine === 'deepseek' && r.results.join('|') === 'DS顶部译:DeepSeek subtitle line|DS顶部译:DeepSeek subtitle line',
+    'DeepSeek API 字幕引擎完成翻译并在标题/上下文中复用顶部 Key 与模型', r);
+  ok(!!dsReq && dsReq.url === 'https://top-deepseek.test/v1/chat/completions' && dsReq.init.headers.Authorization === 'Bearer sk-top-ds' &&
+    dsReq.body.model === 'deepseek-top-model' && dsReq.body.thinking && dsReq.body.thinking.type === 'disabled' && dsReq.body.max_tokens === 1024,
+    'DeepSeek 字幕请求使用顶部 Base URL、API Key、主模型（DeepSeek 官方请求语义）', dsReq && { url: dsReq.url, auth: dsReq.init.headers.Authorization, model: dsReq.body.model, thinking: dsReq.body.thinking, max_tokens: dsReq.body.max_tokens });
+
+  Object.assign(store.settings, { provider: 'workbuddy', apiBase: 'https://top-bridge.test/v1', apiKey: 'sk-top-ds', model: 'deepseek-v4.1-flash', compatMode: true, thinking: false });
+  dsReq = null;
+  r = await send({ type: 'HY_TRANSLATE', texts: ['DeepSeek via top bridge'], scene: 'subtitle', to: 'zh-CN', engine: 'deepseek' });
+  ok(r.ok && r.results[0] === 'DS顶部译:DeepSeek via top bridge', '顶部为 WorkBuddy 预设但填写了 Key 时，DeepSeek 字幕引擎仍走 DeepSeek 请求语义', r);
+  ok(!!dsReq && dsReq.url === 'https://top-bridge.test/v1/chat/completions' && dsReq.init.headers.Authorization === 'Bearer sk-top-ds' && dsReq.body.model === 'deepseek-v4.1-flash' &&
+    dsReq.body.max_tokens === 1024 && !('thinking' in dsReq.body),
+    'DeepSeek 字幕引擎强制 provider=deepseek，但仍沿用顶部 Base URL/Key/模型与顶部兼容模式', dsReq && { url: dsReq.url, auth: dsReq.init.headers.Authorization, model: dsReq.body.model, compatMode: true, bodyKeys: Object.keys(dsReq.body) });
+
+  Object.assign(store.settings, { provider: 'workbuddy', apiBase: 'http://127.0.0.1:8787/v1', apiKey: '', model: 'deepseek-v4.1-flash', subtitleEngine: 'deepseek' });
+  setFetch(async () => { throw new Error('缺顶部 Key 不应发起请求'); });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['No top key'], scene: 'subtitle', to: 'zh-CN', engine: 'deepseek' });
+  ok(!r.ok && r.code === 'NO_API_KEY' && /上方「模型 API」/.test(r.error) && /无需重复填写/.test(r.error), 'DeepSeek 字幕引擎缺少顶部 Key 时提示直接复用上方填写', r);
+  eq(fetchCalls.length, 0, 'DeepSeek 字幕引擎缺少顶部 Key 不发起请求');
+
+  Object.assign(store.settings, { provider: 'custom', apiBase: 'https://other-model.test/v1', apiKey: 'sk-other', model: 'other-model', compatMode: true, thinking: false, subtitleEngine: 'ai' });
+  setFetch(async (url, init) => {
+    const b = JSON.parse(init.body);
+    const items = JSON.parse(b.messages[1].content).items;
+    dsReq = { url, body: b };
+    return resp({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ items: items.map((it) => ({ i: it.i, t: 'AI译:' + it.t })) }) } }] });
+  });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Not a subtitle scope'], scene: 'webpage', to: 'zh-CN', engine: 'deepseek' });
+  ok(r.ok && r.engine === 'ai' && r.results[0] === 'AI译:Not a subtitle scope' && dsReq && dsReq.url === 'https://other-model.test/v1/chat/completions',
+    'deepseek 引擎仅作用于 subtitle 场景，网页等其他翻译仍走顶部 AI 配置', r);
+  Object.assign(store.settings, beforeDeepseek);
+
   console.log('\n[12] HY_OPEN 打开工作台页面');
   r = await send({ type: 'HY_OPEN', page: 'pdf', url: 'https://example.com/a.pdf' });
   ok(r.ok && r.tabId === 2, '打开 PDF 工作台标签页', r);

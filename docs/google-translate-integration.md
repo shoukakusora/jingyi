@@ -52,7 +52,7 @@
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `subtitleEngine` | `ai` | `ai` 使用当前模型 API；`google-official` 使用官方 Cloud Translation；`google-web` 使用免 Key 网页接口 |
+| `subtitleEngine` | `ai` | `ai` 使用当前模型 API；`deepseek` 复用顶部「模型 API」的 Base URL / API Key / 主模型（v1.6.0 新增，无独立 Key 字段）；`google-official` 使用官方 Cloud Translation；`google-web` 使用免 Key 网页接口 |
 | `googleApiKey` | 空 | 仅 `google-official` 需要，保存在本机 `chrome.storage.local` |
 
 设置页新增「视频字幕翻译引擎」卡片：引擎下拉框、Google Key 输入与显隐切换、官方/实验性说明、「测试字幕翻译」按钮。选择 `google-official` 时若未填 Key，保存/测试会给出明确提示。
@@ -60,8 +60,8 @@
 ### 3.2 调用路由
 
 - 本地视频工作台与网页视频音轨识别在 `HY_TRANSLATE` 消息中显式携带 `engine` 字段；其余调用方（YouTube、网页、PDF、图片、邮件）不携带该字段。
-- Service Worker 中 `translateTexts()` 只在 `scene === 'subtitle'` 且显式传入 `engine` 时进入 Google 路径；未传 `engine` 时仍走原有 AI 翻译管线。因此作用范围被限制在两类音轨识别字幕，不会改变其他翻译。
-- 缓存键在 Google 引擎前加入引擎前缀（`google-official|...` / `google-web|...`），不同引擎及 AI 模型之间互不污染。
+- Service Worker 中 `translateTexts()` 只在 `scene === 'subtitle'` 且显式传入 `engine` 时进入字幕引擎分派：`deepseek` 在 AI 分支内强制 `provider='deepseek'` 但直接使用顶部 `apiBase` / `apiKey` / `model`；`google-official` / `google-web` 进入 Google 路径；未传 `engine` 时仍走原有 AI 翻译管线。因此作用范围被限制在两类音轨识别字幕，不会改变其他翻译。
+- 缓存键在非默认引擎前加入引擎前缀（`deepseek|...` / `google-official|...` / `google-web|...`），不同引擎及 AI 模型之间互不污染。
 - 本地视频工作台内的翻译结果也按「引擎 + 目标语言」分别缓存：切换引擎后再次点击「识别并生成字幕」会复用已识别原文，只重新翻译；切回旧引擎时已有译文仍可复用。视频音轨识别在启动时固定当次运行的引擎。
 
 ### 3.3 Google 官方 API 模式
@@ -105,8 +105,8 @@
 
 ## 5. 验证
 
-- 单元测试：**176 / 176 通过**（含 Google 官方端点、Key、批量去重、实体解码、缓存、错误映射；网页批量/单条/降级/验证码；未显式传 engine 时仍走 AI 模型；以及内置 Whisper 离屏路由、无 Key、语言/会话透传、错误映射与 WAV 解码）。
-- Edge 端到端测试：**129 / 129 通过**（含设置页引擎切换与缺 Key 校验、测试按钮、Google 官方/网页接口、本地视频重译且不重复 ASR、导出 SRT 内容、网页音轨识别走 Google 官方、弹窗状态显示，以及内置 Whisper 真实本地识别、WorkBuddy 无 Key 翻译等）。
+- 单元测试：**184 / 184 通过**（含 Google 官方端点、Key、批量去重、实体解码、缓存、错误映射；网页批量/单条/降级/验证码；未显式传 engine 时仍走 AI 模型；DeepSeek API 字幕引擎复用顶部 Base URL / API Key / 主模型、缺顶部 Key 提示与缓存隔离；以及内置 Whisper 离屏路由、无 Key、语言/会话透传、错误映射与 WAV 解码）。
+- Edge 端到端测试：**137 / 137 通过**（含设置页引擎切换与缺 Key 校验、测试按钮、Google 官方/网页接口、DeepSeek API 选项的独立 Key 隐藏/复用顶部配置/测试/本地视频重译/弹窗状态、本地视频重译且不重复 ASR、导出 SRT 内容、网页音轨识别走 Google 官方、弹窗状态显示，以及内置 Whisper 真实本地识别、WorkBuddy 无 Key 翻译等）。
 - 另外用真实 Google 网页接口对 `translate_a/t`、`translate_a/single` 的请求/响应格式与限流行为做过探测；并在 Edge 中加载本扩展、通过 Service Worker 的 `translateTexts` 以 `engine: 'google-web'` 实际翻译了两句英文（成功返回中文译文，约 0.8 秒），验证了扩展内真实网络链路。官方 API 用无效 Key 验证了错误响应结构；**没有使用真实 Google Cloud Key 做成功联调**，需用户在设置中填写自己的 Key 后通过「测试字幕翻译」确认。
 - 测试中使用 SW 全局变量 `__HY_GOOGLE_OFFICIAL_BASE__` / `__HY_GOOGLE_WEB_BASE__` 将 Google 端点指向本地 Mock 服务器，保证 CI 不访问外部网络；生产环境默认真实 Google 端点。
 

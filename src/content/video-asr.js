@@ -12,7 +12,7 @@
   const SILENCE_RMS = 0.0012;
   const FATAL_ASR = new Set(['NO_API_KEY', 'AUTH', 'BALANCE', 'BAD_CONFIG', 'FORBIDDEN', 'NOT_FOUND', 'BUILTIN_ASR_ERROR']);
   const FATAL_TR = new Set(['NO_API_KEY', 'AUTH', 'BALANCE', 'BAD_CONFIG', 'FORBIDDEN', 'GOOGLE_NO_KEY', 'GOOGLE_AUTH', 'GOOGLE_FORBIDDEN', 'GOOGLE_RATE_LIMIT', 'GOOGLE_BAD_REQUEST', 'GOOGLE_BLOCKED', 'GOOGLE_BAD_OUTPUT']);
-  const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'google-official' || v === 'google-web') ? v : 'ai');
+  const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'deepseek' || v === 'google-official' || v === 'google-web') ? v : 'ai');
   const normalizeAsrEngine = self.HY_NORMALIZE_ASR_ENGINE || ((v) => v === 'builtin' ? 'builtin' : 'api');
   const normalizeAsrLang = self.HY_NORMALIZE_ASR_LANG || ((v) => String(v || 'auto'));
   const requiresApiKey = self.HY_REQUIRES_API_KEY || ((provider) => String(provider || 'deepseek') === 'deepseek');
@@ -413,6 +413,9 @@
       const subtitleEngine = normalizeSubtitleEngine(settings.subtitleEngine);
       if (subtitleEngine === 'ai' && requiresApiKey(provider) && !hasKey) {
         throw new Error('字幕翻译使用当前 AI 模型，尚未配置 API Key；请在设置中填写 Key，或改用 Google 字幕翻译引擎（官方 / 网页接口）。');
+      }
+      if (subtitleEngine === 'deepseek' && !hasKey) {
+        throw new Error('已选择 DeepSeek API 字幕翻译，但上方「模型 API」尚未填写 API Key；请在设置顶部填写 DeepSeek Key（无需重复填写，字幕引擎直接复用），或改用其他字幕翻译引擎。');
       }
       if (subtitleEngine === 'google-official' && !String(settings.googleApiKey || '').trim()) {
         throw new Error('已选择 Google 官方字幕翻译，但尚未填写 Google Cloud Translation API Key；请在设置 →「视频字幕翻译引擎」中填写，或改用其他字幕翻译引擎。');
