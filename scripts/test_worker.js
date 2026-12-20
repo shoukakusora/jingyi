@@ -39,6 +39,12 @@ function setFetch(fn) {
 }
 
 const ev = () => ({ listeners: [], addListener(f) { this.listeners.push(f); } });
+let offscreenCreateCalls = 0;
+let offscreenHasDoc = false;
+let offscreenCreateError = null;
+let offscreenCreateOptions = null;
+const offscreenMessages = [];
+let offscreenReply = async () => ({ ok: true, model: 'whisper-base', device: 'wasm', text: ' Builtin   hello ', language: 'en', detected: false, ms: 12, loadMs: 34, audioSeconds: 4.4 });
 const chrome = {
   storage: {
     local: {
@@ -46,7 +52,26 @@ const chrome = {
       async set(o) { Object.assign(store, o); }
     }
   },
-  runtime: { onInstalled: ev(), onStartup: ev(), onMessage: ev(), lastError: null, getURL: (p) => 'chrome-extension://test/' + p, openOptionsPage: async () => {} },
+  runtime: {
+    onInstalled: ev(), onStartup: ev(), onMessage: ev(), lastError: null,
+    getURL: (p) => 'chrome-extension://test/' + p,
+    openOptionsPage: async () => {},
+    async sendMessage(m) {
+      if (m && m.type === 'HY_OFFSCREEN_PING') return { ok: true, ready: true };
+      offscreenMessages.push(m);
+      if (m && m.type === 'HY_OFFSCREEN_ASR') return await offscreenReply(m);
+      return undefined;
+    }
+  },
+  offscreen: {
+    async hasDocument() { return offscreenHasDoc; },
+    async createDocument(o) {
+      offscreenCreateCalls++;
+      offscreenCreateOptions = o;
+      if (offscreenCreateError) throw offscreenCreateError;
+      offscreenHasDoc = true;
+    }
+  },
   contextMenus: { onClicked: ev(), removeAll(cb) { if (cb) cb(); }, create(o, cb) { if (cb) cb(); } },
   commands: { onCommand: ev() },
   downloads: { calls: [], async download(o) { this.calls.push(o); return 42; } },
@@ -80,6 +105,7 @@ sandbox.importScripts = function (p) {
   vm.runInContext(fs.readFileSync(fp, 'utf8'), sandbox, { filename: fp });
 };
 vm.runInContext(fs.readFileSync(path.join(root, 'src/background/service-worker.js'), 'utf8'), sandbox, { filename: 'service-worker.js' });
+vm.runInContext(fs.readFileSync(path.join(root, 'src/asr/wav-decode.js'), 'utf8'), sandbox, { filename: 'wav-decode.js' });
 
 async function onInstalled() {
   for (const fn of chrome.runtime.onInstalled.listeners) await fn({ reason: 'update' });
@@ -118,6 +144,8 @@ const WAV_B64 = makeWavBase64();
   eq(store.settings.model, 'deepseek-flash', '默认模型为 deepseek-flash');
   eq(store.settings.apiBase, 'https://api.deepseek.com', '默认 Base URL');
   eq(store.settings.provider, 'deepseek', '默认 API 接入为 DeepSeek 官方');
+  eq(store.settings.asrEngine, 'api', '默认 ASR 引擎为接入 API');
+  eq(store.settings.asrLang, 'auto', '默认内置 ASR 源语言为自动检测');
 
   console.log('\n[1] HY_TEST：请求格式');
   store.settings.apiKey = 'sk-test';
@@ -207,6 +235,89 @@ const WAV_B64 = makeWavBase64();
   setFetch(async () => resp({ request_id: 'asr-5', duration_ms: 100 }));
   r = await send({ type: 'HY_ASR', audio: WAV_B64 });
   ok(!r.ok && r.code === 'BAD_OUTPUT', 'ASR 缺少 text 字段时返回 BAD_OUTPUT', r);
+
+  console.log('\n[1c2] HY_ASR 内置 Whisper：离屏路由、无 Key、语言与错误映射');
+  const savedBeforeBuiltin = Object.assign({}, store.settings);
+  Object.assign(store.settings, { provider: 'workbuddy', apiBase: 'http://127.0.0.1:8787/v1', apiKey: '', asrEngine: 'builtin', asrLang: 'auto' });
+  offscreenCreateCalls = 0; offscreenHasDoc = false; offscreenCreateError = null; offscreenCreateOptions = null; offscreenMessages.length = 0;
+  let builtinCalls = 0;
+  offscreenReply = async (m) => {
+    builtinCalls++;
+    return {
+      ok: true, model: 'whisper-base', device: 'wasm',
+      text: builtinCalls === 1 ? '  Hello\n builtin  ' : '第二条',
+      language: m.sourceLang === 'ja' ? 'ja' : 'zh', detected: m.sourceLang === 'auto', ms: 16, loadMs: 42, audioSeconds: 4.4
+    };
+  };
+  setFetch(async () => { throw new Error('内置 ASR 不应调用 fetch'); });
+  r = await send({ type: 'HY_ASR', audio: WAV_B64, session: 's-1' });
+  ok(r.ok && r.engine === 'builtin' && r.model === 'whisper-base' && r.device === 'wasm' && r.text === 'Hello builtin' && r.language === 'zh' && r.detected === true && r.ms === 16 && r.loadMs === 42,
+    '内置 ASR 按设置路由到离屏并返回规范化文本/模型信息', r);
+  eq(fetchCalls.length, 0, '内置 ASR 不发起网络请求');
+  eq(offscreenCreateCalls, 1, '内置 ASR 首次调用创建单个离屏文档');
+  ok(offscreenCreateOptions && offscreenCreateOptions.url === 'src/asr/offscreen.html' && Array.isArray(offscreenCreateOptions.reasons) && offscreenCreateOptions.reasons.includes('WORKERS') && /离线/.test(offscreenCreateOptions.justification || ''),
+    '离屏文档 URL / WORKERS 原因 / 用途说明正确', offscreenCreateOptions);
+  eq(offscreenMessages[0].type, 'HY_OFFSCREEN_ASR', '离屏请求类型为 HY_OFFSCREEN_ASR');
+  eq(offscreenMessages[0].audio, WAV_B64, '离屏请求携带原始音频');
+  eq(offscreenMessages[0].sourceLang, 'auto', '离屏请求使用设置中的 asrLang=auto');
+  eq(offscreenMessages[0].session, 's-1', '离屏请求透传 session（用于缓存自动检测语言）');
+  r = await send({ type: 'HY_ASR', audio: WAV_B64, sourceLang: 'ja', engine: 'builtin', session: 's-2' });
+  ok(r.ok && r.language === 'ja' && r.detected === false && r.text === '第二条', '显式 sourceLang 与 engine 覆盖设置并返回对应语言', r);
+  eq(offscreenCreateCalls, 1, '已有离屏文档时不重复创建');
+  eq(offscreenMessages[offscreenMessages.length - 1].sourceLang, 'ja', '显式 sourceLang 透传到离屏文档');
+  eq(offscreenMessages[offscreenMessages.length - 1].session, 's-2', 'session 透传到离屏文档');
+
+  offscreenReply = async () => ({ ok: false, code: 'BUILTIN_ASR_ERROR', error: '内置 Whisper 模型加载失败：mock' });
+  r = await send({ type: 'HY_ASR', audio: WAV_B64, engine: 'builtin' });
+  ok(!r.ok && r.code === 'BUILTIN_ASR_ERROR' && /模型加载失败/.test(r.error), '离屏错误映射为 BUILTIN_ASR_ERROR', r);
+
+  const builtinMsgCount = offscreenMessages.length;
+  r = await send({ type: 'HY_ASR', audio: '', engine: 'builtin' });
+  ok(!r.ok && r.code === 'BAD_INPUT', '内置 ASR 空音频返回 BAD_INPUT', r);
+  r = await send({ type: 'HY_ASR', audio: Buffer.from('not a wave file').toString('base64'), engine: 'builtin' });
+  ok(!r.ok && r.code === 'BAD_INPUT' && /WAV/.test(r.error), '内置 ASR 非 RIFF/WAV 音频返回 BAD_INPUT', r);
+  eq(offscreenMessages.length, builtinMsgCount, '非法音频不发送到离屏文档');
+
+  offscreenReply = async () => ({ ok: true, text: 'should not be used' });
+  offscreenHasDoc = false; offscreenCreateError = new Error('offscreen denied'); const createBeforeFail = offscreenCreateCalls;
+  r = await send({ type: 'HY_ASR', audio: WAV_B64, engine: 'builtin' });
+  ok(!r.ok && r.code === 'BUILTIN_ASR_ERROR' && /无法启动内置语音识别后台/.test(r.error), '离屏文档创建失败映射为可读的 BUILTIN_ASR_ERROR', r);
+  eq(offscreenCreateCalls, createBeforeFail + 1, '创建失败时反馈对应调用次数');
+  offscreenCreateError = null; offscreenHasDoc = true;
+  Object.assign(store.settings, savedBeforeBuiltin);
+  offscreenReply = async () => ({ ok: true, model: 'whisper-base', device: 'wasm', text: ' Builtin   hello ', language: 'en', detected: false, ms: 12, loadMs: 34 });
+
+  console.log('\n[1c3] 内置 ASR WAV 解码（16k 单声道 / 重采样 / 错误格式）');
+  const W = sandbox.HY_ASR_WAV;
+  const dec = W.decodeBase64(WAV_B64);
+  ok(Object.prototype.toString.call(dec.samples) === '[object Float32Array]', '解码结果为 Float32Array');
+  eq(dec.samples.length, 1600, '16k 单声道 0.1s 解码为 1600 采样');
+  eq(dec.sampleRate, 16000, '输出采样率固定 16k');
+  eq(dec.channels, 1, '保留原始声道数记录');
+  ok(Math.abs(dec.durationSec - 0.1) < 1e-6 && Math.abs(dec.samples[0] - 0) < 0.001, '采样值与时长正确');
+  function makeStereo8kTone() {
+    const frames = 800, dataBytes = frames * 4, buf = Buffer.alloc(44 + dataBytes);
+    buf.write('RIFF', 0); buf.writeUInt32LE(36 + dataBytes, 4); buf.write('WAVE', 8); buf.write('fmt ', 12);
+    buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(2, 22); buf.writeUInt32LE(8000, 24); buf.writeUInt32LE(32000, 28);
+    buf.writeUInt16LE(4, 32); buf.writeUInt16LE(16, 34); buf.write('data', 36); buf.writeUInt32LE(dataBytes, 40);
+    for (let i = 0; i < frames; i++) { buf.writeInt16LE(16384, 44 + i * 4); buf.writeInt16LE(8192, 46 + i * 4); }
+    return buf.toString('base64');
+  }
+  const dec2 = W.decodeBase64(makeStereo8kTone());
+  eq(dec2.samples.length, 1600, '8k 立体声 0.1s 重采样为 16k 1600 采样');
+  eq(dec2.channels, 2, '双声道被识别并降混');
+  ok(Math.abs(dec2.samples[0] - 0.375) < 0.002 && Math.abs(dec2.samples[799] - 0.375) < 0.002, '双声道均值为 (0.5+0.25)/2=0.375');
+  eq(dec2.sourceSampleRate, 8000, '记录原始采样率');
+  let wavErr = '';
+  try { W.decodeBase64(Buffer.from('hello world').toString('base64')); } catch (e) { wavErr = e.message; }
+  ok(/WAV 数据过短/.test(wavErr), '短数据被拒绝并提示 WAV 数据过短', wavErr);
+  wavErr = '';
+  try {
+    const noFmt = Buffer.alloc(44);
+    noFmt.write('RIFF', 0); noFmt.writeUInt32LE(36, 4); noFmt.write('WAVE', 8);
+    W.decodeBase64(noFmt.toString('base64'));
+  } catch (e) { wavErr = e.message; }
+  ok(/fmt/.test(wavErr), '缺少 fmt 块被拒绝', wavErr);
 
   console.log('\n[1d] WorkBuddy 本机桥接：无 Key 请求与 ASR 限制');
   const savedBridgeSettings = Object.assign({}, store.settings);

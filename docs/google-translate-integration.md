@@ -44,7 +44,7 @@
 
 - 接入方式：**同时支持 Google Cloud Translation 官方 API 与免 Key 网页接口**，在设置中切换。
 - 应用范围：**本地视频工作台 + 网页视频音轨识别**的字幕翻译。
-- 语音识别（ASR）仍由 DeepSeek 完成；YouTube 双语字幕、网页、PDF、图片、邮件等其他翻译不受影响。
+- 语音识别（ASR）与字幕翻译相互独立：ASR 由设置中的「语音识别引擎（ASR）」决定——默认接入 API（DeepSeek `/v1/tools/asr`），也可选 **内置 Whisper Base 本地离线识别**（无需 Key、不上传音频）；Google 引擎只负责字幕翻译。YouTube 双语字幕、网页、PDF、图片、邮件等其他翻译不受影响。
 
 ### 3.1 设置项
 
@@ -105,15 +105,15 @@
 
 ## 5. 验证
 
-- 单元测试：**145 / 145 通过**（含 Google 官方端点、Key、批量去重、实体解码、缓存、错误映射；网页批量/单条/降级/验证码；未显式传 engine 时仍走 AI 模型）。
-- Edge 端到端测试：**108 / 108 通过**（含设置页引擎切换与缺 Key 校验、测试按钮、Google 官方/网页接口、本地视频重译且不重复 ASR、导出 SRT 内容、网页音轨识别走 Google 官方、弹窗状态显示等）。
+- 单元测试：**176 / 176 通过**（含 Google 官方端点、Key、批量去重、实体解码、缓存、错误映射；网页批量/单条/降级/验证码；未显式传 engine 时仍走 AI 模型；以及内置 Whisper 离屏路由、无 Key、语言/会话透传、错误映射与 WAV 解码）。
+- Edge 端到端测试：**129 / 129 通过**（含设置页引擎切换与缺 Key 校验、测试按钮、Google 官方/网页接口、本地视频重译且不重复 ASR、导出 SRT 内容、网页音轨识别走 Google 官方、弹窗状态显示，以及内置 Whisper 真实本地识别、WorkBuddy 无 Key 翻译等）。
 - 另外用真实 Google 网页接口对 `translate_a/t`、`translate_a/single` 的请求/响应格式与限流行为做过探测；并在 Edge 中加载本扩展、通过 Service Worker 的 `translateTexts` 以 `engine: 'google-web'` 实际翻译了两句英文（成功返回中文译文，约 0.8 秒），验证了扩展内真实网络链路。官方 API 用无效 Key 验证了错误响应结构；**没有使用真实 Google Cloud Key 做成功联调**，需用户在设置中填写自己的 Key 后通过「测试字幕翻译」确认。
 - 测试中使用 SW 全局变量 `__HY_GOOGLE_OFFICIAL_BASE__` / `__HY_GOOGLE_WEB_BASE__` 将 Google 端点指向本地 Mock 服务器，保证 CI 不访问外部网络；生产环境默认真实 Google 端点。
 
 ## 6. 限制与合规说明
 
 - Google 官方 API 需要 Google Cloud 项目、启用 Cloud Translation API、API Key 与计费/配额；官方未提供永久免费无限制额度。
-- 免 Key 网页接口为实验性、非官方支持，可能触发限流或验证码；在 Google 服务不可达的网络环境中两种 Google 模式都会失败（ASR 仍可用 DeepSeek，可切回当前 AI 模型翻译）。
+- 免 Key 网页接口为实验性、非官方支持，可能触发限流或验证码；在 Google 服务不可达的网络环境中两种 Google 模式都会失败（ASR 仍可用 DeepSeek 或内置 Whisper，可切回当前 AI 模型翻译）。
 - 不集成 Google 扩展的划词气泡、TTS、整页翻译、图片跳转等无关功能；如果需要“朗读字幕”，可采用浏览器 `speechSynthesis`，不使用 Google 内部凭据。
 - 未复制 Google 扩展的任何代码或内置凭据；如需自行复核，请从 Chrome Web Store 下载其官方 CRX。分析仅用于理解接口能力与产品边界。
 

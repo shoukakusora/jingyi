@@ -5,6 +5,9 @@
   const DEFAULTS = self.HY_DEFAULTS || {};
   const LANGS = self.HY_LANGS || [];
   const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'google-official' || v === 'google-web') ? v : 'ai');
+  const normalizeAsrEngine = self.HY_NORMALIZE_ASR_ENGINE || ((v) => v === 'builtin' ? 'builtin' : 'api');
+  const normalizeAsrLang = self.HY_NORMALIZE_ASR_LANG || ((v) => String(v || 'auto'));
+  const requiresApiKey = self.HY_REQUIRES_API_KEY || ((provider) => String(provider || 'deepseek') === 'deepseek');
   const PREFERRED_RATE = 16000;
   const FALLBACK_RATE = 48000;
   const MAX_SEG_SECONDS = 12;
@@ -28,7 +31,8 @@
 
   const S = {
     file: null, fileUrl: '', audio: null, segments: [], targetLang: DEFAULTS.targetLang || 'zh-CN',
-    busy: false, gen: 0, track: null, toastTimer: 0, engine: 'ai'
+    busy: false, gen: 0, track: null, toastTimer: 0, engine: 'ai',
+    asrEngine: 'api', asrLang: 'auto', asrSession: ''
   };
 
   /* ---------- 基础工具 ---------- */
@@ -511,11 +515,20 @@
     const s = await readSettings();
     const provider = String(s.provider || 'deepseek');
     const engine = normalizeSubtitleEngine(s.subtitleEngine);
+    const asrEngine = normalizeAsrEngine(s.asrEngine);
+    const asrLang = normalizeAsrLang(s.asrLang);
+    const hasModelKey = !!(s.apiKey && String(s.apiKey).trim());
+    const modelKeyRequired = requiresApiKey(provider);
     const warnings = [];
-    if (provider === 'workbuddy') {
-      warnings.push('当前 API 接入为 WorkBuddy 本机桥接，语音识别暂不支持；请切换到 DeepSeek 官方 API（或支持 /v1/tools/asr 的自定义网关）。');
-    } else if (!s.apiKey || !String(s.apiKey).trim()) {
-      warnings.push('尚未配置 API Key：请先在设置中填写 API Key。');
+    if (asrEngine === 'api') {
+      if (provider === 'workbuddy') {
+        warnings.push('当前 API 接入为 WorkBuddy 本机桥接，API 语音识别不可用；请在设置 →「语音识别引擎」中改用内置 Whisper（本地），或切换到 DeepSeek 官方 API。');
+      } else if (!hasModelKey) {
+        warnings.push('尚未配置 API Key：API 语音识别需要 Key；请在设置中填写，或在「语音识别引擎」中改用内置 Whisper（本地，无需 Key）。');
+      }
+    }
+    if (asrEngine === 'builtin' && engine === 'ai' && modelKeyRequired && !hasModelKey) {
+      warnings.push('字幕翻译使用当前 AI 模型，尚未配置 API Key；请填写 Key，或改选 Google 字幕翻译引擎（官方 / 网页接口）。');
     }
     if (engine === 'google-official' && !String(s.googleApiKey || '').trim()) {
       warnings.push('已选择 Google 官方字幕翻译，但尚未填写 Google Cloud Translation API Key；请打开设置填写，或改用其他字幕翻译引擎。');
@@ -523,6 +536,8 @@
     els.configWarnText.textContent = warnings.join(' ');
     els.configWarn.classList.toggle('hidden', !warnings.length);
     if (!S.busy) {
+      S.asrEngine = asrEngine;
+      S.asrLang = asrLang;
       const changed = S.engine !== engine;
       S.engine = engine;
       if (els.engineLabel) els.engineLabel.textContent = engineShortLabel(engine);
@@ -592,6 +607,7 @@
     }
     S.audio = null;
     S.file = file;
+    S.asrSession = 'video-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
     S.fileUrl = URL.createObjectURL(file);
     S.targetLang = els.langSel.value || S.targetLang || DEFAULTS.targetLang || 'zh-CN';
     removeAllCues();
@@ -620,19 +636,30 @@
     const settings = await refreshConfig();
     const provider = String(settings.provider || 'deepseek');
     const engine = normalizeSubtitleEngine(settings.subtitleEngine);
-    if (provider === 'workbuddy') {
-      const msg = '当前 API 接入为 WorkBuddy 本机桥接，语音识别暂不支持；请切换到 DeepSeek 官方 API 后再试。';
-      setStatus(msg, 'err'); showToast(msg, 'err', 4200); return;
+    const asrEngine = normalizeAsrEngine(settings.asrEngine);
+    const hasModelKey = !!(settings.apiKey && String(settings.apiKey).trim());
+    const modelKeyRequired = requiresApiKey(provider);
+    if (asrEngine === 'api') {
+      if (provider === 'workbuddy') {
+        const msg = '当前 API 接入为 WorkBuddy 本机桥接，API 语音识别不可用；请在设置 →「语音识别引擎」中改用内置 Whisper（本地），或切换到 DeepSeek 官方 API 后再试。';
+        setStatus(msg, 'err'); showToast(msg, 'err', 4200); return;
+      }
+      if (!hasModelKey) {
+        const msg = '尚未配置 API Key：API 语音识别需要 Key；请在设置中填写，或在「语音识别引擎」中改用内置 Whisper（本地，无需 Key）。';
+        setStatus(msg, 'err'); showToast(msg, 'err', 4200); return;
+      }
     }
-    if (!settings.apiKey || !String(settings.apiKey).trim()) {
-      const msg = '尚未配置 API Key：请先在设置中填写 API Key。';
-      setStatus(msg, 'err'); showToast(msg, 'err', 3600); return;
+    if (engine === 'ai' && modelKeyRequired && !hasModelKey) {
+      const msg = '字幕翻译使用当前 AI 模型，尚未配置 API Key；请在设置中填写 Key，或改用 Google 字幕翻译引擎。';
+      setStatus(msg, 'err'); showToast(msg, 'err', 4200); return;
     }
     if (engine === 'google-official' && !String(settings.googleApiKey || '').trim()) {
       const msg = '已选择 Google 官方字幕翻译，但尚未填写 Google Cloud Translation API Key；请在设置中填写，或改用其他字幕翻译引擎。';
       setStatus(msg, 'err'); showToast(msg, 'err', 4200); return;
     }
     S.engine = engine;
+    S.asrEngine = asrEngine;
+    S.asrLang = normalizeAsrLang(settings.asrLang);
     S.targetLang = els.langSel.value || S.targetLang || DEFAULTS.targetLang || 'zh-CN';
     const gen = ++S.gen;
     setBusy(true);
@@ -665,13 +692,17 @@
         if (gen !== S.gen) return;
         const seg = S.segments[i];
         if (seg.text == null) {
-          showProgress('正在识别音轨 ' + (i + 1) + ' / ' + total + '…', (i / total) * 100);
-          setStatus('正在识别音轨…（' + (i + 1) + ' / ' + total + '）');
+          const asrNote = S.asrEngine === 'builtin' ? ' · 内置 Whisper 本地' : '';
+          showProgress('正在识别音轨 ' + (i + 1) + ' / ' + total + asrNote + '…', (i / total) * 100);
+          setStatus('正在识别音轨…（' + (i + 1) + ' / ' + total + (S.asrEngine === 'builtin' ? '，内置 Whisper 本地' : '') + '）');
           const wav = segmentToWav(S.audio, seg);
           if (!wav) {
             seg.text = '';
           } else {
-            const res = await send({ type: 'HY_ASR', audio: bytesToBase64(wav), mime: 'audio/wav' });
+            const res = await send({
+              type: 'HY_ASR', audio: bytesToBase64(wav), mime: 'audio/wav',
+              engine: S.asrEngine, sourceLang: S.asrLang, session: S.asrSession
+            });
             if (gen !== S.gen) return;
             if (!res || !res.ok) throw new Error((res && res.error) || '语音识别失败');
             seg.text = normalizeText(res.text);

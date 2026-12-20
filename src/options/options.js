@@ -3,8 +3,11 @@
   'use strict';
   const DEFAULTS = self.HY_DEFAULTS;
   const LANGS = self.HY_LANGS;
+  const ASR_LANGS = self.HY_ASR_LANGS || [['auto', '自动检测']];
   const REQUIRES_API_KEY = self.HY_REQUIRES_API_KEY || (() => true);
   const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'google-official' || v === 'google-web') ? v : 'ai');
+  const normalizeAsrEngine = self.HY_NORMALIZE_ASR_ENGINE || ((v) => v === 'builtin' ? 'builtin' : 'api');
+  const normalizeAsrLang = self.HY_NORMALIZE_ASR_LANG || ((v) => String(v || 'auto'));
 
   const SUBTITLE_ENGINES = {
     ai: {
@@ -21,6 +24,17 @@
     }
   };
 
+  const ASR_ENGINES = {
+    api: {
+      label: '接入 API',
+      hint: '通过上方「模型 API」的地址调用 DeepSeek 语音识别接口（/v1/tools/asr），按音频时长计费，需要 API Key。适合已有 DeepSeek 额度、希望获得云端识别速度与稳定性的情况。'
+    },
+    builtin: {
+      label: '内置 Whisper（本地）',
+      hint: '使用扩展内置的 Whisper Base（多语言、量化 ONNX 模型）在浏览器本地离线识别：无需 API Key、不消耗 DeepSeek 或 Google 额度、音频不离开本机。首次使用会加载约 100 MB 模型（通常数秒）并占用一定内存；识别在本地 CPU（WASM）上运行，速度与准确率取决于设备与音频质量。'
+    }
+  };
+
   const PROVIDERS = {
     deepseek: {
       base: 'https://api.deepseek.com',
@@ -31,7 +45,7 @@
       keyPlaceholder: 'sk-...',
       modelPlaceholder: 'deepseek-flash',
       providerHint: 'DeepSeek 官方 API，需要 API Key。',
-      baseHint: 'DeepSeek 官方地址 <code>https://api.deepseek.com</code> 即可（会自动补全 <code>/v1/chat/completions</code>）。网页视频与本地视频的音轨识别会复用此地址的 <code>/v1/tools/asr</code> 接口（按音频时长计费）。',
+      baseHint: 'DeepSeek 官方地址 <code>https://api.deepseek.com</code> 即可（会自动补全 <code>/v1/chat/completions</code>）。网页视频与本地视频的音轨识别在选择「接入 API」时复用此地址的 <code>/v1/tools/asr</code> 接口（按音频时长计费）；也可在下方「语音识别引擎」改用内置 Whisper（本地、无需 Key）。',
       keyHint: '在 platform.deepseek.com 创建。仅保存在本机浏览器存储中，不会上传到除模型 API 之外的任何地方。',
       modelHint: '官方别名 <code>deepseek-flash</code> 当前指向 <strong>DeepSeek-V4.1-Flash-1214</strong>，调用方式与价格不变。'
     },
@@ -43,7 +57,7 @@
       basePlaceholder: 'http://127.0.0.1:8787/v1',
       keyPlaceholder: '可留空（桥接使用已登录账号）',
       modelPlaceholder: 'deepseek-v4.1-flash',
-      providerHint: '通过本机 OpenAI 兼容桥接使用已登录的 WorkBuddy 账号。请先运行 <a href="https://pypi.org/project/workbuddy2api/" target="_blank" rel="noreferrer">workbuddy2api</a>（默认 8787）或 <a href="https://github.com/hanhan1223/workbuddy-bridge" target="_blank" rel="noreferrer">workbuddy-bridge</a>（默认 8799）；扩展不会自动探测端口。语音识别（网页无字幕视频、本地视频）暂不支持，需切回 DeepSeek 官方 API。',
+      providerHint: '通过本机 OpenAI 兼容桥接使用已登录的 WorkBuddy 账号。请先运行 <a href="https://pypi.org/project/workbuddy2api/" target="_blank" rel="noreferrer">workbuddy2api</a>（默认 8787）或 <a href="https://github.com/hanhan1223/workbuddy-bridge" target="_blank" rel="noreferrer">workbuddy-bridge</a>（默认 8799）；扩展不会自动探测端口。API 语音识别（/v1/tools/asr）不受支持，可在下方「语音识别引擎」改用内置 Whisper（本地），或切回 DeepSeek 官方 API。',
       baseHint: '默认 <code>http://127.0.0.1:8787/v1</code>（workbuddy2api）。若使用 workbuddy-bridge，请按其项目文档填写地址（默认端口 8799，常见国内版前缀为 <code>/cn/v1</code>）。会自动补全 <code>/chat/completions</code>，地址与模型仍可手动修改。',
       keyHint: 'WorkBuddy 本机桥接通常无需 API Key，可留空；若启动桥接程序时设置了 <code>--api-key</code>，请填写相同值。',
       modelHint: '填写桥接 <code>/v1/models</code> 返回的模型 ID，例如 <code>deepseek-v4.1-flash</code>、<code>deepseek-v4-pro</code>、<code>hy3</code>、<code>glm-5.2</code>；可点击「读取模型列表」选择。'
@@ -67,6 +81,9 @@
     subtitleEngine: $('subtitleEngine'), subtitleEngineHint: $('subtitleEngineHint'), googleKeyField: $('googleKeyField'),
     googleApiKey: $('googleApiKey'), toggleGoogleKey: $('toggleGoogleKey'),
     btnTestSubtitle: $('btnTestSubtitle'), subtitleTestResult: $('subtitleTestResult'),
+    asrEngine: $('asrEngine'), asrEngineHint: $('asrEngineHint'), asrLangField: $('asrLangField'),
+    asrLangSel: $('asrLangSel'), builtinTestRow: $('builtinTestRow'),
+    btnTestBuiltin: $('btnTestBuiltin'), builtinTestResult: $('builtinTestResult'),
     providerHint: $('providerHint'), apiBaseHint: $('apiBaseHint'), apiKeyHint: $('apiKeyHint'), modelHint: $('modelHint'),
     btnModels: $('btnModels'), modelPick: $('modelPick'), modelFetchMsg: $('modelFetchMsg'),
     btnTest: $('btnTest'), testResult: $('testResult'), btnSave: $('btnSave'), saveMsg: $('saveMsg'),
@@ -77,6 +94,11 @@
     const opt = document.createElement('option');
     opt.value = code; opt.textContent = name + '（' + code + '）';
     els.targetLang.appendChild(opt);
+  });
+  ASR_LANGS.forEach(([code, name]) => {
+    const opt = document.createElement('option');
+    opt.value = code; opt.textContent = code === 'auto' ? '自动检测（按首个语音片段）' : name + '（' + code + '）';
+    els.asrLangSel.appendChild(opt);
   });
 
   function providerId(v) {
@@ -100,6 +122,19 @@
   function setSubtitleTest(text, cls) {
     els.subtitleTestResult.textContent = text || '';
     els.subtitleTestResult.className = 'test-result' + (cls ? ' ' + cls : '');
+  }
+
+  function setBuiltinTest(text, cls) {
+    els.builtinTestResult.textContent = text || '';
+    els.builtinTestResult.className = 'test-result' + (cls ? ' ' + cls : '');
+  }
+
+  function applyAsrEngineUI() {
+    const engine = normalizeAsrEngine(els.asrEngine.value);
+    const cfg = ASR_ENGINES[engine] || ASR_ENGINES.api;
+    els.asrEngineHint.textContent = cfg.hint;
+    els.asrLangField.classList.toggle('hidden', engine !== 'builtin');
+    els.builtinTestRow.classList.toggle('hidden', engine !== 'builtin');
   }
 
   function applySubtitleEngineUI() {
@@ -155,6 +190,8 @@
     els.compatMode.checked = !!s.compatMode;
     els.targetLang.value = s.targetLang || DEFAULTS.targetLang;
     els.inlineImageMode.value = s.inlineImageMode || DEFAULTS.inlineImageMode;
+    els.asrEngine.value = normalizeAsrEngine(s.asrEngine);
+    els.asrLangSel.value = normalizeAsrLang(s.asrLang);
     els.subtitleEngine.value = normalizeSubtitleEngine(s.subtitleEngine);
     els.googleApiKey.value = s.googleApiKey || '';
     const style = s.pageStyle || DEFAULTS.pageStyle;
@@ -162,8 +199,10 @@
     if (radio) radio.checked = true;
     clearModels();
     applyProviderUI();
+    applyAsrEngineUI();
     applySubtitleEngineUI();
     setSubtitleTest('', '');
+    setBuiltinTest('', '');
   }
 
   async function load() {
@@ -188,6 +227,8 @@
     const styleEl = document.querySelector('input[name="pageStyle"]:checked');
     return {
       provider, apiBase, apiKey, model, visionModel, temperature, batchSize,
+      asrEngine: normalizeAsrEngine(els.asrEngine.value),
+      asrLang: normalizeAsrLang(els.asrLangSel.value),
       subtitleEngine: normalizeSubtitleEngine(els.subtitleEngine.value),
       googleApiKey: els.googleApiKey.value.trim(),
       thinking: els.thinking.checked,
@@ -252,6 +293,51 @@
   els.subtitleEngine.addEventListener('change', () => {
     applySubtitleEngineUI();
     setSubtitleTest('', '');
+  });
+
+  els.asrEngine.addEventListener('change', () => {
+    applyAsrEngineUI();
+    setBuiltinTest('', '');
+  });
+
+  els.asrLangSel.addEventListener('change', () => { setBuiltinTest('', ''); });
+
+  function bytesToBase64(bytes) {
+    const CH = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += CH) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+    return btoa(binary);
+  }
+
+  els.btnTestBuiltin.addEventListener('click', async () => {
+    const draft = collect();
+    const draftErr = validate(draft);
+    if (draftErr) {
+      setBuiltinTest('✗ ' + draftErr, 'err');
+      showSave(draftErr, true);
+      return;
+    }
+    const s = await save(true);
+    if (!s) return;
+    els.btnTestBuiltin.disabled = true;
+    setBuiltinTest('正在加载内置 Whisper 并识别示例音频…（首次加载模型可能需要数秒）', '');
+    try {
+      const res = await fetch(chrome.runtime.getURL('vendor/asr/samples/sample-en.wav'));
+      if (!res.ok) throw new Error('无法读取内置示例音频（HTTP ' + res.status + '）');
+      const audio = bytesToBase64(new Uint8Array(await res.arrayBuffer()));
+      const r = await chrome.runtime.sendMessage({
+        type: 'HY_ASR', audio, engine: 'builtin', sourceLang: 'en', session: 'options-test-' + Date.now()
+      });
+      if (!r || !r.ok) {
+        setBuiltinTest('✗ 内置 ASR 失败：' + ((r && r.error) || '后台无响应'), 'err');
+      } else {
+        setBuiltinTest('✓ 内置 Whisper（' + (r.ms || 0) + ' ms，加载 ' + (r.loadMs || 0) + ' ms）：' + (r.text || '（空）'), 'ok');
+      }
+    } catch (e) {
+      setBuiltinTest('✗ 内置 ASR 失败：' + ((e && e.message) || e), 'err');
+    } finally {
+      els.btnTestBuiltin.disabled = false;
+    }
   });
 
   els.toggleGoogleKey.addEventListener('click', () => {

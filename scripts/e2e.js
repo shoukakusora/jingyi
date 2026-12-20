@@ -147,6 +147,7 @@ const server = http.createServer((req, res) => {
   }
   if (u.pathname === '/test.pdf') return send(200, 'application/pdf', buildPdf());
   if (u.pathname === '/test.png') return send(200, 'image/png', PNG);
+  if (u.pathname === '/sample-en.wav') return send(200, 'audio/wav', fs.readFileSync(path.join(ROOT, 'vendor/asr/samples/sample-en.wav')));
   if (u.pathname === '/asr.html') {
     return send(200, 'text/html; charset=utf-8', '<!DOCTYPE html><html><head><meta charset="utf-8"><title>No-caption Video</title></head><body style="margin:0;background:#111"><video id="asrVid" controls playsinline style="display:block;width:960px;height:540px;background:#000"></video></body></html>');
   }
@@ -331,7 +332,7 @@ async function main() {
 
     console.log('\n[E2E 2] 写入测试设置（指向 Mock API）');
     // 首次加载未打包扩展时，onInstalled 可能稍后才写入默认设置；确认测试设置稳定生效后再继续。
-    const testSettingsExpr = `chrome.storage.local.set({ settings: { provider: 'custom', apiBase: 'http://127.0.0.1:${PORT}/v1', apiKey: 'sk-e2e', model: 'deepseek-flash', visionModel: '', subtitleEngine: 'ai', googleApiKey: '', targetLang: 'zh-CN', pageStyle: 'border', inlineImageMode: 'image', thinking: false, compatMode: false, temperature: 0.2, batchSize: 16 } }).then(() => true)`;
+    const testSettingsExpr = `chrome.storage.local.set({ settings: { provider: 'custom', apiBase: 'http://127.0.0.1:${PORT}/v1', apiKey: 'sk-e2e', model: 'deepseek-flash', visionModel: '', asrEngine: 'api', asrLang: 'auto', subtitleEngine: 'ai', googleApiKey: '', targetLang: 'zh-CN', pageStyle: 'border', inlineImageMode: 'image', thinking: false, compatMode: false, temperature: 0.2, batchSize: 16 } }).then(() => true)`;
     let settingsStreak = 0;
     for (let i = 0; i < 10 && settingsStreak < 2; i++) {
       await swEval(testSettingsExpr);
@@ -370,6 +371,7 @@ async function main() {
     await waitFor(() => pop.evaluate(`document.getElementById('sModel') && document.getElementById('sModel').textContent.indexOf('deepseek-flash') >= 0`), 8000, 'popup status');
     ok(await pop.evaluate(`document.getElementById('keyWarn').classList.contains('hidden')`), '配置 Key 后隐藏警告条');
     ok(await pop.evaluate(`!!document.getElementById('btnLocalVideo') && !document.getElementById('btnLocalVideo').disabled`), '弹窗显示本地视频字幕入口');
+    ok(await pop.evaluate(`document.getElementById('sAsr') && document.getElementById('sAsr').textContent === 'API 接入（/v1/tools/asr）' && /按音频时长计费/.test(document.getElementById('asrHint').textContent)`), '弹窗状态显示默认 ASR 接入为 API');
     ok(await pop.evaluate(`document.getElementById('sSubtitle') && document.getElementById('sSubtitle').textContent === '当前 AI 模型'`), '弹窗状态显示视频字幕翻译引擎');
     await pop.evaluate(`document.getElementById('qInput').value = 'Hello popup translator'; document.getElementById('btnQuick').click(); true`);
     await waitFor(() => pop.evaluate(`document.getElementById('qResultText').textContent.indexOf('译:Hello popup translator') >= 0`), 12000, 'popup quick translate');
@@ -862,6 +864,188 @@ async function main() {
     const wbVideo = track(await newPage(extUrl('src/pages/video.html')));
     await waitFor(() => wbVideo.evaluate(`!document.getElementById('configWarn').classList.contains('hidden') && document.getElementById('configWarnText').textContent.indexOf('WorkBuddy') >= 0`), 8000, 'local video workbuddy warning');
     ok(true, 'WorkBuddy 模式下本地视频工作台提示语音识别不支持');
+
+    console.log('\n[E2E 10f] 内置 Whisper ASR：设置页测试、自动语言检测、WorkBuddy 本地视频与网页音轨');
+    // 10e 结束时设置：WorkBuddy 本机桥接、无 API Key、AI 字幕翻译（mock 模型 deepseek-v4.1-flash）
+    const bOpt = track(await newPage(extUrl('src/options/options.html')));
+    await waitFor(() => bOpt.evaluate(`document.getElementById('asrEngine') && document.getElementById('asrEngine').value === 'api' && document.getElementById('asrEngineHint').textContent.length > 0`), 15000, 'builtin options ready');
+    const bUiDefault = await bOpt.evaluate(`({
+      engine: document.getElementById('asrEngine').value,
+      langHidden: document.getElementById('asrLangField').classList.contains('hidden'),
+      testHidden: document.getElementById('builtinTestRow').classList.contains('hidden'),
+      langOptions: document.getElementById('asrLangSel').options.length,
+      hint: document.getElementById('asrEngineHint').textContent
+    })`);
+    ok(bUiDefault.engine === 'api' && bUiDefault.langHidden && bUiDefault.testHidden && bUiDefault.langOptions >= 10 && /DeepSeek/.test(bUiDefault.hint),
+      '设置页 ASR 默认接入 API，内置选项初始隐藏', bUiDefault);
+    await bOpt.evaluate(`(() => {
+      const e = document.getElementById('asrEngine');
+      e.value = 'builtin';
+      e.dispatchEvent(new Event('change', { bubbles: true }));
+      const l = document.getElementById('asrLangSel');
+      l.value = 'en';
+      l.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    const bUiOn = await bOpt.evaluate(`({
+      langVisible: !document.getElementById('asrLangField').classList.contains('hidden'),
+      testVisible: !document.getElementById('builtinTestRow').classList.contains('hidden'),
+      hint: document.getElementById('asrEngineHint').textContent
+    })`);
+    ok(bUiOn.langVisible && bUiOn.testVisible && /Whisper Base/.test(bUiOn.hint) && /本地/.test(bUiOn.hint) && /100 MB/.test(bUiOn.hint),
+      '选择内置 Whisper 后显示源语言与测试按钮并切换本地说明', bUiOn);
+    await bOpt.evaluate(`document.getElementById('btnTestBuiltin').click(); true`);
+    await waitFor(() => bOpt.evaluate(`(() => { const t = document.getElementById('builtinTestResult').textContent; return t.indexOf('✓') >= 0 || t.indexOf('✗') >= 0; })()`), 180000, 'builtin asr options test');
+    const bTestText = await bOpt.evaluate(`document.getElementById('builtinTestResult').textContent`);
+    ok(/✓/.test(bTestText) && /内置 Whisper/.test(bTestText) && /Hello/i.test(bTestText) && /speech recognition/i.test(bTestText) && /\d+\s*ms/.test(bTestText),
+      '设置页「测试内置 ASR」在本地识别示例音频成功', bTestText);
+    const bSavedAfterTest = JSON.parse(await swEval(`chrome.storage.local.get('settings').then(o => JSON.stringify(o.settings || {}))`));
+    ok(bSavedAfterTest.asrEngine === 'builtin' && bSavedAfterTest.asrLang === 'en', '内置 ASR 引擎与源语言已保存', { asrEngine: bSavedAfterTest.asrEngine, asrLang: bSavedAfterTest.asrLang });
+
+    const bZhAuto = await bOpt.evaluate(`(async () => {
+      const buf = await (await fetch(chrome.runtime.getURL('vendor/asr/samples/sample-zh.wav'))).arrayBuffer();
+      const bytes = new Uint8Array(buf); let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return await chrome.runtime.sendMessage({ type: 'HY_ASR', audio: btoa(bin), engine: 'builtin', sourceLang: 'auto', session: 'e2e-auto-zh' });
+    })()`);
+    ok(!!bZhAuto && bZhAuto.ok && bZhAuto.engine === 'builtin' && bZhAuto.model === 'whisper-base' && bZhAuto.language === 'zh' && bZhAuto.detected === true && /大家好/.test(bZhAuto.text || '') && typeof bZhAuto.ms === 'number',
+      '内置 Whisper 自动检测中文并识别中文语音（离屏 WASM 推理）', bZhAuto && { ok: bZhAuto.ok, language: bZhAuto.language, detected: bZhAuto.detected, text: bZhAuto.text, ms: bZhAuto.ms, loadMs: bZhAuto.loadMs, error: bZhAuto.error });
+
+    // 本地视频：用内置英文示例语音在浏览器内生成带音轨 WebM，WorkBuddy 无 Key 识别 + 翻译
+    const bLocal = track(await newPage(extUrl('src/pages/video.html')));
+    await waitFor(() => bLocal.evaluate(`document.readyState === 'complete' && !!document.getElementById('langSel') && document.getElementById('langSel').options.length >= 20`), 12000, 'builtin local page ready');
+    const bVideoGen = await bLocal.evaluate(`(async () => {
+      const wavBuf = await (await fetch(chrome.runtime.getURL('vendor/asr/samples/sample-en.wav'))).arrayBuffer();
+      const ac = new AudioContext();
+      await ac.resume();
+      const audio = await ac.decodeAudioData(wavBuf);
+      const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 180;
+      const ctx = canvas.getContext('2d'); let hue = 0;
+      const paint = setInterval(() => { ctx.fillStyle = 'hsl(' + (hue++ % 360) + ',70%,45%)'; ctx.fillRect(0, 0, 320, 180); }, 50);
+      const dst = ac.createMediaStreamDestination();
+      const src = ac.createBufferSource(); src.buffer = audio; src.connect(dst);
+      const stream = new MediaStream([...canvas.captureStream(25).getVideoTracks(), ...dst.stream.getAudioTracks()]);
+      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus' : 'video/webm';
+      const rec = new MediaRecorder(stream, { mimeType: mime }); const chunks = [];
+      rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      const stopped = new Promise((r) => { rec.onstop = r; });
+      rec.start(); src.start();
+      await new Promise((r) => setTimeout(r, Math.ceil(audio.duration * 1000) + 700));
+      rec.stop(); await stopped; clearInterval(paint);
+      try { src.stop(); } catch (e) {}
+      try { await ac.close(); } catch (e) {}
+      const file = new File([new Blob(chunks, { type: 'video/webm' })], 'speech-local.webm', { type: 'video/webm' });
+      const dt = new DataTransfer(); dt.items.add(file);
+      const input = document.getElementById('fileInput');
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return { size: file.size, mime, duration: audio.duration, chunks: chunks.length };
+    })()`);
+    ok(!!bVideoGen && bVideoGen.size > 5000 && bVideoGen.duration > 3, '浏览器内用英文语音生成带音轨的本地测试视频并上传', bVideoGen);
+    await waitFor(() => bLocal.evaluate(`!document.getElementById('workspace').classList.contains('hidden') && !document.getElementById('btnStart').disabled && document.getElementById('configWarn').classList.contains('hidden')`), 12000, 'builtin local loaded');
+    ok(true, '内置 ASR + WorkBuddy 无 Key 时本地视频工作台不显示配置警告');
+    const asrBeforeBuiltinLocal = asrRequests.length;
+    const llmBeforeBuiltinLocal = llmRequests.length;
+    await bLocal.evaluate(`document.getElementById('btnStart').click(); true`);
+    await waitFor(() => bLocal.evaluate(`(() => { const t = document.getElementById('status').textContent; return t.indexOf('完成') >= 0 || t.indexOf('失败') >= 0; })()`), 120000, 'builtin local processed');
+    const bLocalStatus = await bLocal.evaluate(`document.getElementById('status').textContent`);
+    ok(/完成/.test(bLocalStatus) && /生成/.test(bLocalStatus), '内置 Whisper 本地视频识别翻译完成', bLocalStatus);
+    const bLocalInfo = await bLocal.evaluate(`(() => {
+      const v = document.getElementById('preview');
+      const t = Array.from(v.textTracks).find((x) => x.label === '鲸译 · 双语字幕');
+      return {
+        cues: t && t.cues ? t.cues.length : 0,
+        mode: t ? t.mode : '',
+        exports: Array.from(document.querySelectorAll('.export-btns button')).map((b) => b.disabled),
+        rowsText: document.getElementById('cueList').innerText.slice(0, 1600)
+      };
+    })()`);
+    ok(bLocalInfo.cues >= 1 && bLocalInfo.mode === 'showing' && /Hello/i.test(bLocalInfo.rowsText) && /speech recognition/i.test(bLocalInfo.rowsText) && /译:/.test(bLocalInfo.rowsText),
+      '内置 Whisper 识别本地视频真实语音并生成双语字幕', { cues: bLocalInfo.cues, mode: bLocalInfo.mode, rowsText: bLocalInfo.rowsText.slice(0, 500) });
+    ok(bLocalInfo.exports.join(',') === 'false,false,false', '内置 ASR 本地视频完成后导出按钮启用', bLocalInfo.exports);
+    ok(asrRequests.length === asrBeforeBuiltinLocal, '内置 ASR 本地视频不调用 DeepSeek /v1/tools/asr', asrRequests.length - asrBeforeBuiltinLocal);
+    ok(llmRequests.length > llmBeforeBuiltinLocal, '内置 ASR 识别文本经 WorkBuddy 无 Key 桥接翻译成功', llmRequests.length - llmBeforeBuiltinLocal);
+    const bLocalLlm = llmRequests[llmRequests.length - 1];
+    ok(!!bLocalLlm && bLocalLlm.url === '/v1/chat/completions' && !bLocalLlm.headers.authorization && bLocalLlm.body && bLocalLlm.body.model === 'deepseek-v4.1-flash',
+      '内置 ASR + WorkBuddy 翻译请求走本机桥接且不发送 Authorization', bLocalLlm && { url: bLocalLlm.url, auth: bLocalLlm.headers.authorization, model: bLocalLlm.body && bLocalLlm.body.model });
+
+    // 网页视频音轨识别：把 asr.html 的测试视频流换成循环英文语音
+    await asrPage.send('Page.bringToFront');
+    const bLiveSetup = await asrPage.evaluate(`(async () => {
+      const v = document.getElementById('asrVid');
+      try {
+        const p = window.__asrProbe;
+        if (p) {
+          try { p.osc.stop(); } catch (e) {}
+          try { clearInterval(p.paint); } catch (e) {}
+          try { p.stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+          try { await p.ac.close(); } catch (e) {}
+        }
+      } catch (e) {}
+      const wavBuf = await (await fetch('http://127.0.0.1:${PORT}/sample-en.wav')).arrayBuffer();
+      const ac = new AudioContext(); await ac.resume();
+      const audio = await ac.decodeAudioData(wavBuf);
+      const canvas = document.createElement('canvas'); canvas.width = 640; canvas.height = 360;
+      const ctx = canvas.getContext('2d'); let hue = 0;
+      const paint = setInterval(() => { ctx.fillStyle = 'hsl(' + (hue++ % 360) + ',70%,45%)'; ctx.fillRect(0, 0, 640, 360); }, 50);
+      const dst = ac.createMediaStreamDestination();
+      const src = ac.createBufferSource(); src.buffer = audio; src.loop = true; src.connect(dst);
+      const stream = new MediaStream([...canvas.captureStream(25).getVideoTracks(), ...dst.stream.getAudioTracks()]);
+      v.srcObject = stream;
+      await v.play();
+      src.start();
+      window.__asrProbeBuiltin = { ac, src, paint, stream };
+      return { playing: !v.paused, duration: audio.duration, audioTracks: stream.getAudioTracks().length };
+    })()`);
+    ok(bLiveSetup.playing && bLiveSetup.audioTracks > 0 && bLiveSetup.duration > 3, '重新构建带循环英文语音的网页视频流', bLiveSetup);
+    await swEval(`(async () => {
+      const tabs = await chrome.tabs.query({});
+      const t = tabs.find((x) => x.url && x.url.indexOf('/asr.html') >= 0);
+      if (!t) return false;
+      await chrome.tabs.update(t.id, { active: true });
+      return true;
+    })()`);
+    await swEval(`chrome.tabs.create({ url: chrome.runtime.getURL('src/popup/popup.html'), active: false }).then(() => true)`);
+    let bPopupTarget = null;
+    await waitFor(async () => {
+      const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+      bPopupTarget = list.find((t) => t.type === 'page' && t.url === extUrl('src/popup/popup.html'));
+      return !!bPopupTarget;
+    }, 8000, 'builtin popup target');
+    const bPopup = track(await connect(bPopupTarget.webSocketDebuggerUrl));
+    await waitFor(() => bPopup.evaluate(`(() => { const s = document.getElementById('sAsr'); return !!s && s.textContent === '内置 Whisper（本地）' && document.getElementById('btnAsr') && !document.getElementById('btnAsr').disabled; })()`), 10000, 'builtin popup ready');
+    const bPopInfo = await bPopup.evaluate(`({
+      asr: document.getElementById('sAsr').textContent,
+      sub: document.getElementById('sSubtitle').textContent,
+      hint: document.getElementById('asrHint').textContent,
+      warnHidden: document.getElementById('keyWarn').classList.contains('hidden')
+    })`);
+    ok(bPopInfo.asr === '内置 Whisper（本地）' && /本地识别不计费/.test(bPopInfo.hint) && bPopInfo.sub === '当前 AI 模型' && bPopInfo.warnHidden,
+      '弹窗显示内置 Whisper 本地状态、字幕翻译状态与 WorkBuddy 无 Key 隐藏警告', bPopInfo);
+    await bPopup.evaluate(`document.getElementById('btnAsr').click(); true`);
+    await waitFor(() => asrPage.evaluate(`!!document.querySelector('.hy-vasr-bar')`), 10000, 'builtin live bar');
+    ok(true, '弹窗「视频音轨识别」可在 WorkBuddy 无 Key 下用内置 Whisper 启动');
+    const llmBeforeBuiltinLive = llmRequests.length;
+    let bLiveCue = null;
+    await waitFor(async () => {
+      const info = await asrPage.evaluate(`(() => {
+        const v = document.getElementById('asrVid');
+        const t = Array.from(v.textTracks).find((x) => x.label === '鲸译 · 音轨识别');
+        if (!t) return null;
+        const cues = Array.from(t.cues || []);
+        return { count: cues.length, all: cues.map((x) => x.text).join(' | ').slice(0, 900) };
+      })()`);
+      if (info && /Hello/i.test(info.all) && /speech recognition/i.test(info.all) && /译:/.test(info.all)) { bLiveCue = info; return true; }
+      return false;
+    }, 90000, 'builtin live bilingual cue');
+    ok(!!bLiveCue && bLiveCue.count >= 1 && /Hello/i.test(bLiveCue.all) && /speech recognition/i.test(bLiveCue.all) && /译:/.test(bLiveCue.all),
+      '网页视频音轨识别用内置 Whisper 实时生成双语字幕', bLiveCue && bLiveCue.all.slice(0, 420));
+    ok(asrRequests.length === asrBeforeBuiltinLocal, '网页音轨识别使用内置 Whisper 时同样不调用 DeepSeek ASR API', asrRequests.length - asrBeforeBuiltinLocal);
+    ok(llmRequests.length > llmBeforeBuiltinLive, '网页音轨识别的内置 ASR 文本经 WorkBuddy 翻译成功', llmRequests.length - llmBeforeBuiltinLive);
+    const bStopOk = await asrPage.evaluate(`(() => { const b = document.querySelector('.hy-vasr-stop'); if (b) b.click(); return true; })()`);
+    await waitFor(() => asrPage.evaluate(`!document.querySelector('.hy-vasr-bar')`), 5000, 'builtin live stop');
+    ok(!!bStopOk, '内置 Whisper 网页音轨识别可正常停止');
+    await patchSettings({ asrEngine: 'api', asrLang: 'auto' });
 
     console.log('\n[E2E 11] 控制台异常检查');
     let exCount = 0;

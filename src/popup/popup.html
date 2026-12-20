@@ -21,13 +21,14 @@
 </header>
 
 <div id="keyWarn" class="warn hidden">
-  <span>尚未配置 API Key，翻译功能暂不可用。</span>
+  <span id="keyWarnText">尚未配置 API Key，翻译功能暂不可用。</span>
   <button id="btnGoOptions" class="link-btn">去设置 →</button>
 </div>
 
 <section class="status">
   <div class="row"><span class="k">模型</span><span class="v" id="sModel">—</span></div>
   <div class="row"><span class="k">目标语言</span><span class="v" id="sLang">—</span></div>
+  <div class="row"><span class="k">语音识别</span><span class="v" id="sAsr">—</span></div>
   <div class="row"><span class="k">视频字幕</span><span class="v" id="sSubtitle">—</span></div>
 </section>
 
@@ -46,7 +47,7 @@
       <span class="act-ico ico-asr">音</span>
       <span class="act-txt">
         <span class="act-t">视频音轨识别</span>
-        <span class="act-d">实时双语 · 按音频计费</span>
+        <span class="act-d" id="asrHint">实时双语 · 按音频时长计费</span>
       </span>
       <span class="act-arrow">→</span>
     </button>
@@ -98,7 +99,7 @@
 </section>
 
 <footer class="ft">
-  <span id="ver">v1.4.0</span>
+  <span id="ver">v1.5.0</span>
   <span>API Key 仅保存在本机</span>
 </footer>
 

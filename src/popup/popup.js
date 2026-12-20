@@ -5,11 +5,12 @@
   const LANGS = self.HY_LANGS;
   const langName = self.HY_LANG_NAME;
   const normalizeSubtitleEngine = self.HY_NORMALIZE_SUBTITLE_ENGINE || ((v) => (v === 'google-official' || v === 'google-web') ? v : 'ai');
+  const normalizeAsrEngine = self.HY_NORMALIZE_ASR_ENGINE || ((v) => v === 'builtin' ? 'builtin' : 'api');
 
   const $ = (id) => document.getElementById(id);
   const els = {
-    btnOptions: $('btnOptions'), keyWarn: $('keyWarn'), btnGoOptions: $('btnGoOptions'),
-    sModel: $('sModel'), sLang: $('sLang'), sSubtitle: $('sSubtitle'),
+    btnOptions: $('btnOptions'), keyWarn: $('keyWarn'), keyWarnText: $('keyWarnText'), btnGoOptions: $('btnGoOptions'),
+    sModel: $('sModel'), sLang: $('sLang'), sAsr: $('sAsr'), sSubtitle: $('sSubtitle'), asrHint: $('asrHint'),
     btnPage: $('btnPage'), pageTitle: $('pageTitle'), pageHint: $('pageHint'),
     btnAsr: $('btnAsr'), btnLocalVideo: $('btnLocalVideo'),
     btnPdf: $('btnPdf'), pdfHint: $('pdfHint'),
@@ -103,8 +104,22 @@
     const hasKey = !!(settings.apiKey && settings.apiKey.trim());
     const needsKey = self.HY_REQUIRES_API_KEY ? self.HY_REQUIRES_API_KEY(settings.provider) : true;
     els.keyWarn.classList.toggle('hidden', hasKey || !needsKey);
+    if (els.keyWarnText && !hasKey && needsKey) {
+      const asrEngineForWarn = normalizeAsrEngine(settings.asrEngine);
+      const subEngineForWarn = normalizeSubtitleEngine(settings.subtitleEngine);
+      if (asrEngineForWarn === 'builtin' && subEngineForWarn !== 'ai') {
+        els.keyWarnText.textContent = '尚未配置 API Key：视频字幕可用内置 ASR + Google 字幕翻译；网页 / PDF / 图片等其他 AI 翻译暂不可用。';
+      } else if (asrEngineForWarn === 'builtin') {
+        els.keyWarnText.textContent = '尚未配置 API Key：AI 字幕翻译不可用；可改用内置 ASR + Google 字幕翻译（免 Key 网页接口）。';
+      } else {
+        els.keyWarnText.textContent = '尚未配置 API Key：网页翻译与 API 语音识别暂不可用；语音识别可改用内置 Whisper。';
+      }
+    }
     const providerLabel = settings.provider === 'workbuddy' ? 'WorkBuddy · ' : '';
     els.sModel.textContent = providerLabel + (settings.model || DEFAULTS.model) + (settings.compatMode ? ' · 兼容模式' : (settings.thinking ? ' · 深度思考' : ''));
+    const asrEngine = normalizeAsrEngine(settings.asrEngine);
+    if (els.sAsr) els.sAsr.textContent = asrEngine === 'builtin' ? '内置 Whisper（本地）' : 'API 接入（/v1/tools/asr）';
+    if (els.asrHint) els.asrHint.textContent = asrEngine === 'builtin' ? '实时双语 · 本地识别不计费' : '实时双语 · 按音频时长计费';
     const subtitleEngine = normalizeSubtitleEngine(settings.subtitleEngine);
     els.sSubtitle.textContent = subtitleEngine === 'google-official' ? 'Google 官方 API' : (subtitleEngine === 'google-web' ? 'Google 网页接口' : '当前 AI 模型');
     els.sLang.textContent = langName(settings.targetLang || DEFAULTS.targetLang) + '（' + (settings.targetLang || DEFAULTS.targetLang) + '）';
@@ -206,12 +221,23 @@
 
   els.btnAsr.addEventListener('click', async () => {
     if (!tab || !isSupported(tab.url)) { toast('当前页面不支持音轨识别', 'err'); return; }
-    if (String(settings.provider || 'deepseek') === 'workbuddy') {
-      toast('WorkBuddy 本机桥接暂不支持语音识别，请先在设置中切换到 DeepSeek 官方 API', 'err');
+    const provider = String(settings.provider || 'deepseek');
+    const hasKey = !!(settings.apiKey && settings.apiKey.trim());
+    const asrEngine = normalizeAsrEngine(settings.asrEngine);
+    const subtitleEngine = normalizeSubtitleEngine(settings.subtitleEngine);
+    if (asrEngine === 'api') {
+      if (provider === 'workbuddy') {
+        toast('WorkBuddy 本机桥接的 API 语音识别不可用；请在设置 → 语音识别引擎改用内置 Whisper（本地），或切换到 DeepSeek 官方 API', 'err');
+        return;
+      }
+      if (!hasKey) { toast('API 语音识别需要 API Key；请在设置中填写，或改用内置 Whisper（本地）', 'err'); return; }
+    }
+    const needsModelKey = self.HY_REQUIRES_API_KEY ? self.HY_REQUIRES_API_KEY(provider) : provider === 'deepseek';
+    if (subtitleEngine === 'ai' && needsModelKey && !hasKey) {
+      toast('字幕翻译使用当前 AI 模型，尚未配置 API Key；请填写 Key，或改用 Google 字幕翻译引擎', 'err');
       return;
     }
-    if (!settings.apiKey || !settings.apiKey.trim()) { toast('尚未配置 API Key，请先点击右上角设置', 'err'); return; }
-    if (normalizeSubtitleEngine(settings.subtitleEngine) === 'google-official' && !String(settings.googleApiKey || '').trim()) {
+    if (subtitleEngine === 'google-official' && !String(settings.googleApiKey || '').trim()) {
       toast('已选择 Google 官方字幕翻译，但尚未填写 Google Cloud Translation API Key；请到设置中填写或切换字幕翻译引擎', 'err');
       return;
     }

@@ -1,6 +1,6 @@
-# 鲸译 · DeepSeek / WorkBuddy / Google 翻译（浏览器扩展）
+# 鲸译 · DeepSeek / WorkBuddy / Google 翻译 + 内置 Whisper 离线 ASR（浏览器扩展）
 
-基于deepseek生成的支持 **DeepSeek 官方 API**、**WorkBuddy 本机桥接**，并可选 **Google 翻译** 作为视频字幕翻译引擎的 Chrome / Edge 浏览器扩展（Manifest V3），一个插件覆盖八类翻译场景：
+基于deepseek生成，支持 **DeepSeek 官方 API**、**WorkBuddy 本机桥接**，可选 **Google 翻译** 作为视频字幕翻译引擎，并内置 **Whisper Base 离线语音识别（ASR）** 的 Chrome / Edge 浏览器扩展（Manifest V3），一个插件覆盖八类翻译场景：
 
 | 能力 | 使用方式 | 说明 |
 | --- | --- | --- |
@@ -9,13 +9,13 @@
 | **漫画翻译** | 右键图片覆盖显示，或「图片 / 漫画翻译」工作台 | 视觉模型识别对话气泡 / 旁白 / 拟声词，口语化翻译并自动收缩字号塞进气泡 |
 | **图片翻译** | 右键图片 / 工作台（上传、`Ctrl+V` 粘贴、网址、拖拽） | 识别界面、海报、菜单、路牌等全部文字并覆盖译文；工作台可**导出译文 PNG** |
 | **YouTube 双语字幕下载** | 视频页弹窗 →「双语字幕面板」 | 读取人工/自动字幕轨 → 批量翻译 → 下载**双语 SRT / VTT** 或**仅译文 SRT**，并可开启**视频实时双语字幕** |
-| **无字幕视频音轨识别** | 弹窗「视频音轨识别」（任意网页 HTML5 视频，含 YouTube） | 捕获视频音频 → 约 6 秒 WAV 分片 → DeepSeek ASR 转写 → 翻译（可选 Google 翻译）→ 原生双语字幕实时覆盖；约数秒延迟，按音频时长计费 |
-| **本地视频字幕工作台** | 弹窗「本地视频」（独立工作台） | 上传本地视频 → 浏览器内解码音轨 → 按停顿切成 ≤12 秒片段 → ASR + 翻译（可选 Google 翻译）→ 原生双语预览；导出**双语 SRT / VTT** 与**仅译文 SRT**；只上传音频分段 |
+| **无字幕视频音轨识别** | 弹窗「视频音轨识别」（任意网页 HTML5 视频，含 YouTube） | 捕获视频音频 → 约 6 秒 WAV 分片 → ASR 转写（接入 API 或**内置 Whisper 本地**）→ 翻译（可选 Google 翻译）→ 原生双语字幕实时覆盖；约数秒延迟 |
+| **本地视频字幕工作台** | 弹窗「本地视频」（独立工作台） | 上传本地视频 → 浏览器内解码音轨 → 按停顿切成 ≤12 秒片段 → ASR（接入 API 或**内置 Whisper 本地**）+ 翻译（可选 Google 翻译）→ 原生双语预览；导出**双语 SRT / VTT** 与**仅译文 SRT** |
 | **电子邮件翻译** | Gmail / Outlook / QQ 邮箱 / 163 / 126 页面右下角「译邮件」 | 翻译邮件主题与正文为独立译文卡片，支持长文分块、复制与一键收起 |
 
 ---
 
-## 一、模型接入与字幕翻译引擎（DeepSeek 官方 / WorkBuddy / Google / 自定义）
+## 一、模型接入、语音识别与字幕翻译引擎（DeepSeek / WorkBuddy / Google / 内置 Whisper）
 
 ### API 接入方式
 
@@ -24,14 +24,14 @@
 | 接入方式 | Base URL | API Key | 说明 |
 | --- | --- | --- | --- |
 | **DeepSeek 官方 API** | `https://api.deepseek.com` | 必填 | 默认方式；详见下方 DeepSeek 说明 |
-| **WorkBuddy 本机桥接** | `http://127.0.0.1:8787/v1` | 可留空 | 通过本机 OpenAI 兼容桥接使用已登录的 WorkBuddy 账号；预设模型 `deepseek-v4.1-flash`，地址与模型仍可手动修改；不支持 `/v1/tools/asr` 音轨识别 |
-| **自定义 OpenAI 兼容接口** | 自填 | 可留空（音轨识别需 Key） | 例如 Ollama `http://localhost:11434/v1`；API Key 留空时不发送 `Authorization`（音轨识别仍需 Key，且网关需支持 `/v1/tools/asr`） |
+| **WorkBuddy 本机桥接** | `http://127.0.0.1:8787/v1` | 可留空 | 通过本机 OpenAI 兼容桥接使用已登录的 WorkBuddy 账号；预设模型 `deepseek-v4.1-flash`，地址与模型仍可手动修改；API 语音识别（`/v1/tools/asr`）不支持，可改用内置 Whisper 本地 ASR |
+| **自定义 OpenAI 兼容接口** | 自填 | 可留空（接入 API 做音轨识别时需 Key） | 例如 Ollama `http://localhost:11434/v1`；API Key 留空时不发送 `Authorization`（接入 API 做音轨识别仍需 Key，且网关需支持 `/v1/tools/asr`；内置 Whisper 不需要 Key） |
 
 - 扩展**不负责 WorkBuddy 账号登录，也不会自动探测桥接端口**。需要先在本机运行 OpenAI 兼容桥接程序，例如 [workbuddy2api](https://pypi.org/project/workbuddy2api/)（默认监听 `8787`，Base URL 填 `http://127.0.0.1:8787/v1`）或 [workbuddy-bridge](https://github.com/hanhan1223/workbuddy-bridge)（默认端口 `8799`，国内版常见前缀 `/cn/v1`；其余路径按其项目文档填写）。
 - 选择「WorkBuddy 本机桥接」会自动填入 Base URL、预设模型 `deepseek-v4.1-flash`，并勾选「兼容模式」（不发送 `thinking` 字段）；所有字段都可手动修改。
 - 点击模型旁的「读取模型列表」会请求该服务的 `/models` 接口（自动补全为 `/v1/models`）并填充下拉框（常见模型如 `deepseek-v4.1-flash`、`deepseek-v4-pro`、`hy3`、`glm-5.2`、`auto`，具体以你的 WorkBuddy 账号和桥接返回为准）。
 - WorkBuddy 请求不设置 `max_tokens` 上限，让桥接及其背后的模型使用默认输出预算，避免内置推理消耗把最终回复截断。
-- WorkBuddy 本机桥接通常只提供 Chat Completions，**不支持**网页视频音轨识别与本地视频工作台所需的 `POST /v1/tools/asr`；使用这两项音轨识别功能时请切回 DeepSeek 官方 API（或可提供该接口的自定义网关）。
+- WorkBuddy 本机桥接通常只提供 Chat Completions，**不支持** `POST /v1/tools/asr`；使用音轨识别时可在设置 →「语音识别引擎」改用 **内置 Whisper（本地）**，或切回 DeepSeek 官方 API（或可提供该接口的自定义网关）。内置 Whisper + WorkBuddy 翻译可实现全程无 API Key 的视频字幕。
 - 桥接程序属于第三方项目，账号登录、额度与安全策略以其文档为准。
 
 ### DeepSeek 官方 API 说明
@@ -39,7 +39,9 @@
 - 端点：`https://api.deepseek.com`（自动补全为 `/v1/chat/completions`，OpenAI 兼容格式）
 - 模型：`deepseek-flash` —— DeepSeek 官方别名，当前即指向 **DeepSeek-V4.1-Flash-1214**（调用方式与价格不变；也可在设置里改填 `deepseek-v4-pro` 等）
 - 视觉（图片 / 漫画识别）：V4.1 Flash 已支持图像理解，默认复用 `deepseek-flash`；设置中可单独指定「视觉模型」
-- 语音识别（网页无字幕视频 + 本地视频工作台）：`POST /v1/tools/asr`，`multipart/form-data` 上传 16-bit PCM WAV（16 kHz 单声道，单次 ≤120 秒、≤8 MiB），返回整段文本与音频时长（无时间戳、非流式）；复用设置中的 API Key 与 Base URL。即使聊天接入可留空 Key，音轨识别也必须配置 API Key。
+- 语音识别（网页无字幕视频 + 本地视频工作台）：
+  - **接入 API（默认）**：`POST /v1/tools/asr`，`multipart/form-data` 上传 16-bit PCM WAV（16 kHz 单声道，单次 ≤120 秒、≤8 MiB），返回整段文本与音频时长（无时间戳、非流式）；复用设置中的 API Key 与 Base URL。即使聊天接入可留空 Key，选择接入 API 做音轨识别也必须配置 API Key。
+  - **内置 Whisper（可选）**：不调用该接口、不需要 Key，完全在浏览器本地运行；详见下方「语音识别引擎」。
 - 请求体关键字段（默认值）：
 
 ```jsonc
@@ -58,9 +60,25 @@
 - 发送 400 且错误信息提到 `thinking` 时，后台会自动去掉该字段重试一次，无需手工切换。
 - API Key 仅保存在本机 `chrome.storage.local`，除模型 API 外不上传到任何服务器；仓库中不含任何密钥。
 
+### 语音识别引擎（ASR：接入 API / 内置 Whisper 本地）
+
+设置页的「语音识别引擎（ASR）」同时作用于 **本地视频字幕工作台** 与 **网页视频音轨识别**：
+
+| ASR 引擎 | 是否需要 Key | 说明 |
+| --- | --- | --- |
+| **接入 API（默认）** | 需要 API Key（DeepSeek 官方或支持 `/v1/tools/asr` 的网关） | 上传 16 kHz WAV 音频分段到模型 API 地址；按音频时长计费；速度取决于网络与官方服务 |
+| **内置 Whisper Base（本地离线）** | 不需要 | 扩展内置 Whisper Base 多语言模型（q8 量化 ONNX，约 77 MB；含运行时与 WASM 共约 104 MB / 99 MiB），在浏览器本地用 WASM 单线程推理；不上传音频、不使用 Key、不耗任何 API 额度，也不会在线下载模型 |
+
+- **切换方式**：设置 →「语音识别引擎（ASR）」→ 选择「内置 Whisper Base · 本地离线识别」→ 按需选择「内置 ASR 源语言」→ 点击 **测试内置 ASR** 验证（使用扩展内置的英文示例音频）→ 保存。默认仍为「接入 API」，升级不会改变已有行为。
+- **源语言**：默认为「自动检测」——解析首个语音片段时用 Whisper 语言 token 检测语言，并在同一视频/音轨识别会话内沿用（自动检测对中文、英文、日语等有效）；若视频为混合语言、片段过短或检测不准，可手动指定中文、English、日本語、한국어、Français、Deutsch 等。
+- **配合无 Key 使用**：内置 ASR + 字幕翻译选择「Google 翻译 · 免 Key 网页接口（实验性）」可在没有任何 API Key 的情况下完成视频字幕识别与翻译；内置 ASR + WorkBuddy 本机桥接也可在无 DeepSeek Key 时完成视频字幕（WorkBuddy 仅负责翻译）。
+- **性能与资源**：首次使用会从扩展本地资源加载约 104 MB（99 MiB）的运行时/模型（常见设备数秒，期间占用约数百 MB 内存）；每段 4–10 秒语音的本地识别约需 2–6 秒（取决于 CPU），支持与其他识别任务串行排队执行。相比云端 API 速度慢一些且准确率受模型大小限制，但可离线/免费用量、无网络延迟；重新加载扩展或重启浏览器后首次使用会重新加载模型。
+- **准确率与限制**：内置为 Whisper Base（约 74M 参数），对清晰的中文/英文/日语等常见语种效果较好，但专有名词、背景音乐、口音较重或多人重叠时可能误识；中文可能输出繁体字或个别同音错字，可通过字幕翻译引擎校正译文。对时间戳不提供词级对齐，仍沿用 VAD 估算的时间轴。完全离线模式对首段语言检测会额外耗时约 2–3 秒。
+- **技术实现**：`src/asr/offscreen.js` 在通过 `chrome.offscreen` 创建的离屏文档中加载本地 `vendor/asr/transformers.min.js`（`@huggingface/transformers@3.8.1`，内含 ONNX Runtime Web WASM）；`env.allowRemoteModels=false`、`env.localModelPath` 指向扩展内 `vendor/asr/models/whisper-base`；每段音频由 Service Worker 转发到离屏文档并串行推理。详见 [docs/builtin-asr.md](docs/builtin-asr.md) 与第三方许可说明 [vendor/asr/THIRD_PARTY.md](vendor/asr/THIRD_PARTY.md)。
+
 ### 视频字幕翻译引擎（Google 翻译，可选）
 
-设置页的「视频字幕翻译引擎」只作用于 **本地视频工作台** 与 **网页视频音轨识别** 的字幕翻译；**语音识别（ASR）仍由 DeepSeek 完成**（需配置 DeepSeek API Key），YouTube 双语字幕、网页、PDF、图片、邮件等其他翻译继续使用上方当前 AI 模型。
+设置页的「视频字幕翻译引擎」只作用于 **本地视频工作台** 与 **网页视频音轨识别** 的字幕翻译；语音识别（ASR）由上方「语音识别引擎」决定（接入 API 或内置 Whisper 本地，二者独立配置），YouTube 双语字幕、网页、PDF、图片、邮件等其他翻译继续使用上方当前 AI 模型。
 
 | 字幕翻译引擎 | 是否需要 Key | 说明 |
 | --- | --- | --- |
@@ -76,11 +94,12 @@
 
 ---
 
-## 二、安装（3 步）
+## 二、安装（4 步）
 
 1. 打开 `edge://extensions`（Edge）或 `chrome://extensions`（Chrome），打开右上角 **开发者模式**。
 2. 点击 **加载已解压的扩展程序**，选择本目录（包含 `manifest.json` 的文件夹）。
 3. 首次安装会自动打开设置页：选择「API 接入」——DeepSeek 官方需填写 **API Key**；WorkBuddy 本机桥接需先启动桥接程序（API Key 可留空）→ 点击 **测试连接** → 显示「✓ 连接成功 · 模型 …」即完成。视频字幕默认使用当前 AI 模型；如要用 Google 翻译字幕，可在「视频字幕翻译引擎」中选择 Google 官方 API（填 Key 后点「测试字幕翻译」）或免 Key 网页接口。
+4. **可选——语音识别改用本地**：设置 →「语音识别引擎（ASR）」→ 选择「内置 Whisper Base」→ 点击 **测试内置 ASR**。启用后视频音轨识别与本地视频工作台不再调用 `/v1/tools/asr`、不需要 API Key（字幕翻译仍按所选的 AI / Google 引擎要求决定，见下文）。
 
 > 更新代码后，在扩展管理页点击本扩展的「重新加载」按钮，并刷新已打开的目标网页（让内容脚本重新注入）。
 
@@ -120,18 +139,18 @@
 
 ### 5. 无字幕视频：音轨识别双语字幕
 - 任意网页（含 YouTube）中的 HTML5 `<video>` 均可使用：打开视频并播放，在弹窗点击「视频音轨识别」。扩展从视频元素的输出音轨采集声音（`video.captureStream()` + Web Audio，不调用麦克风、不需要额外权限），不会中断视频播放。
-- 音频按约 6 秒切成 16 kHz 单声道 16-bit PCM WAV，经后台调用 DeepSeek 语音识别接口；每段转写结果立即翻译为当前目标语言（默认当前 AI 模型，可在设置中切换 Google 翻译字幕引擎），并通过浏览器原生字幕轨覆盖在视频上——原文一行、译文加粗一行，支持全屏；字幕通常滞后数秒。
+- 音频按约 6 秒切成 16 kHz 单声道 16-bit PCM WAV，经后台按「语音识别引擎」转写（默认 DeepSeek `/v1/tools/asr`；也可选内置 Whisper 本地离线识别）；每段转写结果立即翻译为当前目标语言（默认当前 AI 模型，可在设置中切换 Google 翻译字幕引擎），并通过浏览器原生字幕轨覆盖在视频上——原文一行、译文加粗一行，支持全屏；字幕通常滞后数秒（内置 Whisper 本地首段还需加载模型与检测语言，延迟会更长一些）。
 - 页面左下角显示「音轨识别」状态条，可随时点「停止」；再次点击弹窗按钮也会停止。视频暂停后停止采集，继续播放时自动恢复；YouTube 切换视频会自动停止。
-- 计费与接口：语音识别按音频时长计费（官网当前刊例价 0.78 元/小时，限时 5 折 0.39 元/小时，以 platform.deepseek.com 为准），调用同一 API Key 与 Base URL 下的 `/v1/tools/asr`；第三方网关若不支持该接口，会提示「当前 API 地址不支持语音识别接口（404）」。
+- 计费与接口：选择「接入 API」时，语音识别按音频时长计费（官网当前刊例价 0.78 元/小时，限时 5 折 0.39 元/小时，以 platform.deepseek.com 为准），调用同一 API Key 与 Base URL 下的 `/v1/tools/asr`；第三方网关若不支持该接口，会提示「当前 API 地址不支持语音识别接口（404）」，此时可切到内置 Whisper。选择「内置 Whisper」时不产生任何识别费用、不上传音频；本地识别速度与精度取决于电脑性能。
 - 该功能面向网页内的 HTML5 视频；本地视频文件请使用下一节的本地视频字幕工作台。DRM/加密流媒体（如部分付费平台）与没有音频轨道的视频不支持。
 
 ### 6. 本地视频字幕工作台（识别 + 离线 SRT / VTT）
 - 入口：弹窗「本地视频」（与「视频音轨识别」并列）；打开工作台后把本地视频拖入窗口，或点击「选择视频文件」。支持浏览器可解码的常见视频（如 MP4 / WebM；MOV、MKV 等取决于浏览器支持，单文件 ≤ 2 GB）；选择文件后点击「识别并生成字幕」。
-- 流程：页面在浏览器内用 `OfflineAudioContext` 解码视频音轨（视频画面与完整文件不上传），按 50 ms 帧 RMS 做语音活动检测，合并停顿并切成 ≤12 秒的语音段（前后留 0.15 秒余量，纯静音段跳过）；逐段调用 `POST /v1/tools/asr`，再以 8 段/批调用翻译管线（默认当前 AI 模型，可切换为 Google 翻译字幕引擎）。ASR 返回文本不带时间戳，字幕时间轴由本地语音活动检测估算。
+- 流程：页面在浏览器内用 `OfflineAudioContext` 解码视频音轨（视频画面与完整文件不上传），按 50 ms 帧 RMS 做语音活动检测，合并停顿并切成 ≤12 秒的语音段（前后留 0.15 秒余量，纯静音段跳过）；逐段按「语音识别引擎」转写（接入 API：`POST /v1/tools/asr`；内置 Whisper：本地推理），再以 8 段/批调用翻译管线（默认当前 AI 模型，可切换为 Google 翻译字幕引擎）。ASR 返回文本不带时间戳，字幕时间轴由本地语音活动检测估算。
 - 预览与结果：视频预览会挂载原生双语字幕轨（原文 + 加粗译文）；右侧列出每个时间段的原文与译文。处理中可随时「停止」，再次点击「识别并生成字幕」会从已完成片段继续；切换目标语言或字幕翻译引擎后再次点击只重新翻译，已识别原文与各引擎/语言已有译文会复用。顶栏「翻译：…」按钮显示当前引擎并可点击打开设置。
 - 导出：三个按钮分别生成「双语 SRT」「双语 VTT」「仅译文 SRT」，文件名形如 `视频文件名.zh-CN.bilingual.srt`。双语文件每段两行（原文 + 译文），SRT 带 UTF-8 BOM，Windows 播放器可直接加载；需等所有片段识别并翻译完成（导出按钮可用）后才能导出。
-- 配置要求：音轨识别需要 API Key，且接入地址需支持 `/v1/tools/asr`；WorkBuddy 本机桥接暂不支持，请切回 DeepSeek 官方 API（或支持该接口的自定义网关）。目标语言由工作台顶部下拉框选择，默认沿用设置中的目标语言。
-- 计费与资源：识别按音频时长计费（与网页视频音轨识别相同）；本地解码需要把整个视频读入内存，超长/高码率视频会占用较多内存与处理时间，建议先分段或压缩后再试。
+- 配置要求：**接入 API** 模式需要 API Key，且接入地址需支持 `/v1/tools/asr`（WorkBuddy 本机桥接不支持，会给出提示）；**内置 Whisper** 模式不需要 API Key，也不再检查接入地址，音频不离开本机。字幕翻译仍需满足所选翻译引擎的要求：当前 AI 模型（DeepSeek 官方需 Key，WorkBuddy/自定义可留空）或 Google（官方需 Google Key，网页接口免 Key）。目标语言由工作台顶部下拉框选择，默认沿用设置中的目标语言。
+- 计费与资源：接入 API 时识别按音频时长计费（与网页视频音轨识别相同）；内置 Whisper 不产生识别费用，但会在本机占用 CPU 与内存。两种模式都需在浏览器内解码整个视频到内存，超长/高码率视频会占用较多内存与处理时间，建议先分段或压缩后再试。
 
 ### 7. 电子邮件翻译
 - 支持站点：`mail.google.com`、`outlook.live.com / outlook.office.com / outlook.office365.com`、`mail.qq.com / exmail.qq.com`、`mail.163.com / mail.126.com`。
@@ -146,8 +165,17 @@
 manifest.json                     MV3 清单（权限、内容脚本、命令、弹窗、选项页）
 icons/icon{16,32,48,128}.png      图标
 vendor/pdfjs/                     pdf.js 3.11.174（pdf.min.js / pdf.worker.min.js）
+vendor/asr/                       内置 Whisper Base ASR 离线资源：
+                                  transformers.min.js（@huggingface/transformers 3.8.1）、
+                                  ort-wasm-simd-threaded.jsep.{wasm,mjs}（ONNX Runtime Web）、
+                                  models/whisper-base/（q8 ONNX 模型 + tokenizer/config）、
+                                  samples/（测试音频）、licenses/ 与 THIRD_PARTY.md
 src/
-  shared/defaults.js              默认配置、API 接入方式 / Key 规则、字幕翻译引擎字段、20 种目标语言、语言名映射（三端共用）
+  shared/defaults.js              默认配置、API 接入方式 / Key 规则、ASR 引擎与源语言、字幕翻译引擎字段、20 种目标语言（三端共用）
+  asr/offscreen.html              内置 ASR 离屏文档（仅扩展后台创建）
+  asr/offscreen.js                内置 Whisper 推理：加载本地模型、WAV 解码、自动语言检测、
+                                  串行队列、按会话缓存语言；不联网、不使用 API Key
+  asr/wav-decode.js               PCM WAV（base64/bytes）→ 16 kHz 单声道 Float32Array（纯逻辑，可单测）
   background/service-worker.js    核心后端：
                                     · DeepSeek API 客户端（端点规范化、超时、退避重试、
                                       thinking 自动降级、错误类型映射）
@@ -155,6 +183,7 @@ src/
                                       缺失项单条重试→解析失败二分降级）
                                     · 视觉识别（图片/漫画）、图片 URL 抓取转 dataURL
                                     · DeepSeek ASR 语音识别（multipart WAV 分片、错误映射、重试）
+                                    · 内置 Whisper 离屏调度（chrome.offscreen、就绪探测、消息超时与错误映射）
                                     · WorkBuddy 等 OpenAI 兼容接入（可选 API Key、/models 列表读取）
                                     · Google 字幕翻译（Cloud Translation v2 官方 API / 免 Key 网页接口、批处理、降级、错误映射）
                                     · YouTube 主世界轨道读取、timedtext 抓取解析（json3/XML）
@@ -167,9 +196,9 @@ src/
                                   原文/译文切换、直切漫画模式重译
   content/youtube.js              字幕面板、SRT/VTT 生成、翻译管线、播放器实时双语覆盖、SPA 路由监听
   content/mail.js                 邮件 FAB、站点选择器、长文分块、译文卡片、收起
-  content/video-asr.js            无字幕视频音轨识别：采集视频音频→WAV 分片→ASR→翻译（可走 Google）→原生双语字幕轨
-  popup/                          弹窗：状态（含字幕引擎）、页面/PDF/图片/视频音轨/本地视频/YouTube/邮件入口、快速翻译
-  options/                        设置页：API 接入预设、视频字幕翻译引擎（AI / Google 官方 / Google 网页接口）、模型列表读取、测试、偏好、使用速查
+  content/video-asr.js            无字幕视频音轨识别：采集视频音频→WAV 分片→按 ASR 引擎转写→翻译（可走 Google）→原生双语字幕轨
+  popup/                          弹窗：状态（含 ASR 与字幕引擎）、页面/PDF/图片/视频音轨/本地视频/YouTube/邮件入口、快速翻译
+  options/                        设置页：API 接入预设、语音识别引擎（接入 API / 内置 Whisper，含源语言与测试）、视频字幕翻译引擎（AI / Google 官方 / Google 网页接口）、模型列表读取、测试、偏好、使用速查
   pages/pdf.*                     PDF 工作台（pdf.js 渲染 + 提取 + 覆盖）
   pages/image.*                   图片/漫画工作台（输入、覆盖、导出 PNG）
   pages/video.*                   本地视频字幕工作台（音频解码、语音分段、ASR/翻译调度、引擎切换与按引擎缓存、双语预览、SRT/VTT 导出）
@@ -180,6 +209,7 @@ scripts/
   shots.js                        README 截图生成
 docs/screenshots/                 截图
 docs/google-translate-integration.md  Google 翻译扩展静态分析与字幕翻译接入说明
+docs/builtin-asr.md               内置 Whisper ASR 设计、模型/许可、离线行为、实测与限制
 ```
 
 ### 关键设计决策
@@ -187,8 +217,9 @@ docs/google-translate-integration.md  Google 翻译扩展静态分析与字幕�
 - **多 API 接入预设**：`provider` 取 `deepseek / workbuddy / custom`；DeepSeek 官方要求 API Key，WorkBuddy 本机桥接与自定义接入可留空（不发送 `Authorization` 头）。设置页只做手动预设填充与手动「读取模型列表」，不探测本机端口；WorkBuddy 预设默认开启兼容模式并不发送 `thinking`。
 - **批量 + 缓存 + 降级**：文本去重后按 `batchSize`（默认 16 条 / ≤5000 字符）分块，3 路并发；AI 缓存键为 `目标语言|场景|原文`，Google 字幕缓存额外带 `引擎|` 前缀；模型漏条时单条重试，整块 JSON 解析失败则二分/单条降级；401/402/未配置 Key 等致命错误立即中止并给出可读中文提示。
 - **场景化提示词**：`webpage / selection / email / subtitle / pdf / general` 各有场景说明；统一要求输出 `{"items":[{"i":..,"t":".."}]}`，保留 HTML/Markdown/占位符/链接，已是目标语言则原样返回。
-- **无字幕视频音轨识别**：内容脚本在页面内用 `video.captureStream()` + Web Audio 采集当前视频音轨，约每 6 秒编码为 16 kHz 单声道 16-bit PCM WAV 交后台调用 DeepSeek ASR；转写文本进入现有翻译管线后写入浏览器原生 `TextTrack`，原生字幕在全屏下同样可见。不申请麦克风权限，也不使用 `tabCapture`。
-- **本地视频离线字幕**：工作台用 `OfflineAudioContext` 以 16 kHz 在本地解码视频容器的音轨，按 50 ms 帧 RMS + 自适应阈值做轻量语音活动检测，合并停顿 >0.45 秒的片段并切成 ≤12 秒语音段；逐段调用 ASR，再按 8 段/批调用翻译管线。原文与各目标语言译文保存在页面状态中，停止/切换语言后可续跑；预览写入原生 `TextTrack`；导出按 `视频名.语言.bilingual.srt / .vtt` 与 `.translated.srt` 命名，SRT 带 BOM。视频画面与完整文件不上传。
+- **无字幕视频音轨识别**：内容脚本在页面内用 `video.captureStream()` + Web Audio 采集当前视频音轨，约每 6 秒编码为 16 kHz 单声道 16-bit PCM WAV 交后台，按 ASR 引擎转写（接入 API 调 DeepSeek `/v1/tools/asr`，或由离屏文档本地运行 Whisper）；转写文本进入现有翻译管线后写入浏览器原生 `TextTrack`，原生字幕在全屏下同样可见。不申请麦克风权限，也不使用 `tabCapture`。
+- **本地视频离线字幕**：工作台用 `OfflineAudioContext` 以 16 kHz 在本地解码视频容器的音轨，按 50 ms 帧 RMS + 自适应阈值做轻量语音活动检测，合并停顿 >0.45 秒的片段并切成 ≤12 秒语音段；逐段按 ASR 引擎转写，再按 8 段/批调用翻译管线。原文与各目标语言译文保存在页面状态中，停止/切换语言后可续跑；预览写入原生 `TextTrack`；导出按 `视频名.语言.bilingual.srt / .vtt` 与 `.translated.srt` 命名，SRT 带 BOM。视频画面与完整文件不上传。
+- **内置 Whisper 本地 ASR**：`asrEngine` 取 `api / builtin`，默认 `api`；两者只作用于本地视频工作台与网页视频音轨识别。`builtin` 时由 Service Worker 通过 `chrome.offscreen` 创建 `src/asr/offscreen.html`（原因 `WORKERS`），把音频交给离屏文档；离屏页用扩展内置 `vendor/asr/transformers.min.js` + `whisper-base` 量化模型 + ONNX Runtime Web WASM 单线程推理（`allowRemoteModels=false`、`useBrowserCache=false`、`proxy=false`）。首次调用先 ping 就绪再发任务，推理队列串行；源语言 `auto` 用 Whisper 编码器 + 解码器首步语言 token 自动检测，并在同一视频/会话内缓存；也支持手动指定源语言。离屏结果与错误由 Service Worker 映射后返回内容脚本/工作台，不经过网络。仅首次调用创建离屏文档，模型常驻内存复用。
 - **Google 字幕翻译引擎**：`subtitleEngine` 取 `ai / google-official / google-web`，仅在本地视频工作台与网页视频音轨识别中显式传入 `HY_TRANSLATE`，其他调用方不传 engine，继续走当前 AI 模型。官方模式调用 Cloud Translation v2（用户自填 Key、去重分批、2 路并发、HTML 实体解码、错误映射）；网页模式调用 `translate_a/t` 批量 GET，失败自动降级 `translate_a/single` POST；不同引擎独立缓存。未复用 Google 扩展的内置 Key 或压缩代码；测试通过 SW 全局端点覆盖（`__HY_GOOGLE_OFFICIAL_BASE__` / `__HY_GOOGLE_WEB_BASE__`）连接本地 Mock。
 - **错误处理**：网络错误、429、5xx 自动退避重试（最多 3 次）；HTTP 状态映射为 `AUTH / BALANCE / NOT_FOUND / RATE_LIMIT / SERVER …` 中文文案；扩展页面与内容脚本都有加载/错误/空态提示。
 - **安全边界**：`HY_YT_FETCH` 只允许 `https` 且域名为 `youtube.com / youtube-nocookie.com / google.com`；文件名做非法字符清洗；日志不输出 Key；真实 `.env`/密钥不入库。
@@ -200,11 +231,13 @@ docs/google-translate-integration.md  Google 翻译扩展静态分析与字幕�
 | `scripting` | 在 YouTube 页面 `MAIN` world 读取播放器字幕轨道；弹窗在旧标签页补注入内容脚本 |
 | `contextMenus` | 右键翻译选中文本 / 页面 / 图片 / 邮件 |
 | `downloads` | 保存 SRT / VTT 字幕与导出的译文 PNG |
+| `offscreen` | 创建内置 Whisper ASR 离屏文档，在扩展后台页面运行本地模型与 WASM 推理（不上传音频） |
 | `storage` | 保存设置（含 API Key）与缓存 |
 | `activeTab` / `tabs` | 弹窗识别当前标签页类型（YouTube、邮箱、PDF）并发送操作指令 |
 
 > 无字幕视频音轨识别直接在页面内容脚本内用 `video.captureStream()` 采集视频音轨，不需要麦克风、`tabCapture` 或额外权限。本地视频工作台用 File API 与 `OfflineAudioContext` 在本机解码视频，同样不申请额外权限。
 > Google 翻译请求由 Service Worker 发起，复用现有 `<all_urls>` host 权限，不需要新增权限；Google API Key 仅保存在本机存储。
+> 内置 ASR 新增 `offscreen` 权限用于本地推理离屏页；`manifest.json` 的 `content_security_policy.extension_pages` 增加 `'wasm-unsafe-eval'` 允许扩展页面编译 WASM，未放开 `unsafe-eval`，也不加载任何远程代码。
 
 ---
 
@@ -212,32 +245,38 @@ docs/google-translate-integration.md  Google 翻译扩展静态分析与字幕�
 
 ```bash
 # 1) Service Worker 逻辑自测（不联网，Mock fetch/chrome）
-node scripts/test_worker.js        # 145 项断言，全部通过
+node scripts/test_worker.js        # 176 项断言，全部通过
 
 # 2) 真实浏览器端到端测试（Edge headless + 本地 Mock LLM / HTTPS 字幕服务 / 临时 Profile）
-node scripts/e2e.js                # 108 项断言，全部通过
+node scripts/e2e.js                # 129 项断言，全部通过
 
 # 3) 重新生成 README 截图
 node scripts/shots.js
 ```
 
-端到端测试实际覆盖：设置页回填与「测试连接」（含深度思考模式、WorkBuddy 预设自动填充、模型列表读取、无 Key 连接成功与无 Key 弹窗快速翻译）、弹窗状态与快速翻译（含本地视频入口与字幕引擎行）、网页整页双语/划词/恢复/动态内容续译、YouTube 缺省与自动字幕轨道读取、双语 SRT 生成与下载文件名、播放器实时双语覆盖、页内图片覆盖层对齐/原文切换/直切漫画模式、邮件主题与正文卡片/收起、PDF 加载→提取 2 段→翻译覆盖→原文切换→缩放、图片工作台网址加载→图片模式→漫画模式→导出 PNG、网页无字幕视频音轨识别（采集合成视频音轨→16 kHz WAV 分片→Mock ASR→Google 官方 API 翻译→原生双语字幕覆盖→停止/重启）、本地视频字幕工作台（浏览器内生成带两段音轨的 WebM→上传→16 kHz 解码→多片段 ASR/DeepSeek 翻译→原生双语字幕轨与片段列表→导出双语 SRT/VTT、仅译文 SRT 并校验内容）、Google 字幕翻译引擎（设置页默认/Google 官方/免 Key 网页接口切换与缺 Key 校验、测试字幕翻译、本地视频经两种 Google 引擎重译且不重复 ASR、Google 官方译文写入导出 SRT、工作台/弹窗引擎显示、网页音轨识别走 Google 官方）、WorkBuddy 模式下本地视频工作台提示语音识别不支持、全部页面与 Service Worker 无未捕获异常。
+端到端测试实际覆盖：设置页回填与「测试连接」（含深度思考模式、WorkBuddy 预设自动填充、模型列表读取、无 Key 连接成功与无 Key 弹窗快速翻译）、弹窗状态与快速翻译（含本地视频入口、ASR 与字幕引擎行）、网页整页双语/划词/恢复/动态内容续译、YouTube 缺省与自动字幕轨道读取、双语 SRT 生成与下载文件名、播放器实时双语覆盖、页内图片覆盖层对齐/原文切换/直切漫画模式、邮件主题与正文卡片/收起、PDF 加载→提取 2 段→翻译覆盖→原文切换→缩放、图片工作台网址加载→图片模式→漫画模式→导出 PNG、网页无字幕视频音轨识别（采集合成视频音轨→16 kHz WAV 分片→Mock ASR→Google 官方 API 翻译→原生双语字幕覆盖→停止/重启）、本地视频字幕工作台（浏览器内生成带两段音轨的 WebM→上传→16 kHz 解码→多片段 ASR/DeepSeek 翻译→原生双语字幕轨与片段列表→导出双语 SRT/VTT、仅译文 SRT 并校验内容）、Google 字幕翻译引擎（设置页默认/Google 官方/免 Key 网页接口切换与缺 Key 校验、测试字幕翻译、本地视频经两种 Google 引擎重译且不重复 ASR、Google 官方译文写入导出 SRT、工作台/弹窗引擎显示、网页音轨识别走 Google 官方）、WorkBuddy 模式下本地视频工作台在默认接入 API 时提示语音识别不支持、**内置 Whisper ASR**（设置页默认/切换 UI、内置示例音频真实推理、源语言保存、真实中文自动语言检测、浏览器内生成带英文语音的本地视频→内置识别→WorkBuddy 无 Key 翻译→导出按钮可用→不调用 DeepSeek ASR、网页视频循环语音→弹窗内置状态→实时双语字幕→不调用 DeepSeek ASR）、全部页面与 Service Worker 无未捕获异常。
 
 > 环境备注：Edge 149（`msedge.exe`）可加载未打包扩展并跑 CDP 测试；新版品牌 Chrome 已禁用命令行 `--load-extension`，仅支持扩展管理页手动「加载已解压的扩展程序」。测试脚本的下载目录指向临时 Profile，不污染用户下载目录。
 > Google 字幕翻译的自动化测试通过本地 Mock 端点验证；另在 Edge 中通过扩展 Service Worker 实测免 Key 网页接口成功翻译两句英文（约 0.8 秒），并手动探测了 Google 网页接口与官方 API 的错误响应格式；**Google 官方 API 的成功链路需要用户自己的 Google Cloud Key 验证**（可在设置页点击「测试字幕翻译」）。
+> 内置 Whisper ASR 的端到端测试在 Edge headless（`--disable-gpu`，WASM 单线程）中**真实加载本地 q8 模型并推理**（非 Mock）：英文/中文示例、本地视频真实语音、网页实时音轨均验证通过；单元测试用 Mock 离屏文档验证路由、超时/创建失败、错误码与 WAV 解码。内置模型对专有名词/嘈杂音频的误识与中文繁体/同音错字属于模型能力限制，见「已知限制」。
 
 ### 排错
-- **「尚未配置 API Key」**：指模型 API。DeepSeek 官方接入需在设置中填写 Key；WorkBuddy 本机桥接与自定义接入可留空，留空时不会发送 `Authorization`（音轨识别除外，网页视频与本地视频均需 API Key）。若字幕引擎选择了 Google 官方 API 而未填 Google Cloud Translation API Key，会显示单独的 Google Key 提示。
+- **「尚未配置 API Key」**：指模型 API。DeepSeek 官方接入需在设置中填写 Key；WorkBuddy 本机桥接与自定义接入可留空，留空时不会发送 `Authorization`（选择「接入 API」做音轨识别时仍需 Key）。若字幕引擎选择了 Google 官方 API 而未填 Google Cloud Translation API Key，会显示单独的 Google Key 提示。若语音识别选择了「内置 Whisper」，音轨识别本身不需要 API Key。
 - **WorkBuddy 连接失败**：先确认本机桥接已启动（如 `curl http://127.0.0.1:8787/health`），再核对设置里的 Base URL、端口和模型 ID；可用「读取模型列表」确认服务端实际暴露的模型，必要时在桥接启动参数中设置 `--api-key` 并在扩展中填写相同 Key。
-- **WorkBuddy 使用视频音轨识别报错**：WorkBuddy 本机桥接暂不提供 `/v1/tools/asr`；网页「视频音轨识别」与本地视频工作台都需切回 DeepSeek 官方 API（或支持该接口的自定义网关），并确认已配置 API Key。
+- **WorkBuddy 使用视频音轨识别报错**：WorkBuddy 本机桥接不提供 `/v1/tools/asr`；在设置 →「语音识别引擎（ASR）」改成「内置 Whisper Base」即可用 WorkBuddy 翻译字幕（无 Key 也可），或切回 DeepSeek 官方 API / 支持该接口的自定义网关。
 - **401 / 402**：Key 无效或余额不足；**404**：检查 Base URL 与模型名；**429 / 5xx**：已自动重试，仍失败请稍后重试。
 - **模型输出无法解析**：批量会自动降级单条重试；若仍失败多为网关不兼容，可在设置里改回官方地址。
 - **深度思考模式**：首次响应会明显变慢并消耗更多 token；若仍提示「思考阶段达到输出长度上限」，请关闭深度思考或缩短单次翻译内容后重试。
-- **无字幕视频音轨识别失败**：确认视频正在播放且未静音，页面使用的是 HTML5 `<video>`；第三方网关需支持 `/v1/tools/asr`；DRM/加密视频无法捕获音频。
-- **本地视频工作台无法开始或无法解码**：先确认「API 接入」不是 WorkBuddy 本机桥接且已填写 API Key；若提示无法解码音频，请确认视频包含音轨且为浏览器支持的 MP4 / WebM 等格式（MP4 H.264/AAC 与 WebM VP8/Opus 已验证），必要时先转码；单文件超过 2 GB 或超长视频建议先分段。WorkBuddy 桥接不支持该功能，需切回 DeepSeek 官方 API。
+- **无字幕视频音轨识别失败**：确认视频正在播放且未静音，页面使用的是 HTML5 `<video>`；接入 API 时第三方网关需支持 `/v1/tools/asr`（内置 Whisper 不依赖该接口）；DRM/加密视频无法捕获音频。
+- **本地视频工作台无法开始或无法解码**：选择「接入 API」时需 DeepSeek 官方或支持 `/v1/tools/asr` 的网关并填 Key；选择「内置 Whisper」时不要求 API Key/接入方式（但若字幕翻译仍用当前 AI 模型且是 DeepSeek 官方，仍需 Key；可改用 Google 网页接口或 WorkBuddy）。若提示无法解码音频，请确认视频包含音轨且为浏览器支持的 MP4 / WebM 等格式（MP4 H.264/AAC 与 WebM VP8/Opus 已验证），必要时先转码；单文件超过 2 GB 或超长视频建议先分段。
+- **内置 Whisper 首次识别较慢 / 卡在加载**：首次使用需从扩展内读取约 104 MB（99 MiB）运行时与模型并初始化 WASM（通常数秒，视磁盘与内存而定），请等待提示结果；若「测试内置 ASR」报初始化超时，确认使用的是 Chrome / Edge 116+（推荐更新到较新版本）并重新加载扩展。识别期间不要在扩展管理页反复重载。较慢电脑上可改用「接入 API」或配合外部更小的识别流程。
+- **内置 Whisper 识别文本有错字 / 输出繁体中文**：这是 Whisper Base（约 7400 万参数、q8 量化）的准确率限制；可在「内置 ASR 源语言」手动指定语言（如中文/English）避免自动检测偏差，或对清晰音频使用；中文可能混出繁体字或个别同音字，字幕译文由翻译引擎生成。专有名词、背景音乐、多人同时说话、噪声较大时效果会下降；需要更高准确率时请使用接入 API（DeepSeek）或改用其他引擎。
+- **内置 Whisper 自动检测语言错误**：自动检测只取本次视频/识别会话的首个语音片段；短片段、音乐前奏或中英混杂片段可能误判。请在设置中手动指定「内置 ASR 源语言」后重新点击识别；对混合语言视频建议分段并用手动源语言分别处理。
+- **提示「内置语音识别音频格式不受支持」**：内置 Whisper 只接受 16-bit PCM WAV 分段（本扩展各入口会自动生成）；若通过自定义调用 `HY_ASR`，请发送 16 kHz 单声道 16-bit PCM WAV。
 - **本地视频导出按钮不可用**：需等全部片段识别并完成当前目标语言翻译。中途停止或切换目标语言后，再点一次「识别并生成字幕」即可续跑/补齐（已识别原文与已缓存译文会复用）。
 - **Google 官方字幕翻译失败（鉴权/403/429）**：确认已填写 Google Cloud Translation API Key、已在 Google Cloud Console 启用 **Cloud Translation API**、项目结算与配额正常，且 API Key 未按 HTTP Referer 限制；点击「测试字幕翻译」可快速验证。错误信息会区分 Key 无效、权限/启用问题、限流与参数错误。
 - **Google 免 Key 网页接口失败 / 429 / 验证码**：该接口为非官方实验功能，可能被限流或要求验证；请稍后重试，或切换为 Google 官方 API / 当前 AI 模型。若当前网络无法访问 Google 服务，两种 Google 模式都会失败，但 ASR 仍可由 DeepSeek 完成。
+- **Google 免 Key 网页接口 + 内置 ASR**：两个引擎均不需要 Google/DeepSeek API Key，但 Google 网页接口仍需可访问 `translate.googleapis.com`；若只做本地识别与阅读，可离线得到原文后再联网翻译或切换翻译引擎。
 - **「测试连接」与「测试字幕翻译」的区别**：「测试连接」验证上方模型 API（用于网页、PDF、图片、YouTube 等）；「测试字幕翻译」验证当前选中的视频字幕翻译引擎（AI 模型或 Google 翻译）。
 - **PDF 没有译文**：扫描件无文字层，请用图片工作台；或检查是否为加密 PDF。
 - **YouTube 面板显示「没有可用字幕轨道」**：该视频确实没有人工/自动字幕；可改用弹窗里的「视频音轨识别」实时生成双语字幕，或刷新页面后重新打开面板。
@@ -252,10 +291,12 @@ node scripts/shots.js
 - PDF 只覆盖文字层，不重排页面；段落合并基于坐标启发式，多栏/竖排/公式密集的版面可能需要切回原文对照。
 - 图片 / 漫画覆盖块依赖模型给出的归一化坐标，气泡边缘紧贴程度取决于所配置视觉模型的定位质量；非思考模式下模型返回的块数上限受 4096 token 输出限制。
 - 网页无字幕视频音轨识别为非流式分片方案：约每 6 秒识别一次，字幕相对说话通常有数秒延迟，句首/句尾可能跨段；只生成实时覆盖字幕，不能直接导出该次识别的离线文件（需要离线字幕请用本地视频工作台或 YouTube 面板）；DRM/受保护内容可能无法采集音频；站点自行隐藏原生字幕轨时显示效果可能受影响。
-- 本地视频工作台会把整个视频文件读入内存并在浏览器内解码音轨，单文件上限 2 GB；超长/高码率视频可能占用较多内存与处理时间，识别按音频时长计费。字幕时间轴来自本地能量检测估算（ASR 不返回时间戳），停顿不清、连续背景音乐或多人同时说话时切分可能不够精确；字幕不烧录进视频，仅提供预览轨与 SRT/VTT 导出。视频容器需能被浏览器解码，极少数格式可能失败，建议先转成 MP4（H.264/AAC）或 WebM（VP8/Opus）。
-- Google 字幕翻译只影响**本地视频工作台与网页视频音轨识别**的字幕翻译；**ASR 仍由 DeepSeek 完成**，Google 翻译扩展本身也没有可复用的 ASR。YouTube 双语字幕、网页、PDF、图片、邮件仍使用当前 AI 模型。
+- 本地视频工作台会把整个视频文件读入内存并在浏览器内解码音轨，单文件上限 2 GB；超长/高码率视频可能占用较多内存与处理时间。接入 API 时识别按音频时长计费；内置 Whisper 不产生识别费用，但会占用本机 CPU 与内存（首次加载约 104 MB / 99 MiB 文件，模型常驻约数百 MB 内存）。字幕时间轴来自本地能量检测估算（ASR 不返回时间戳），停顿不清、连续背景音乐或多人同时说话时切分可能不够精确；字幕不烧录进视频，仅提供预览轨与 SRT/VTT 导出。视频容器需能被浏览器解码，极少数格式可能失败，建议先转成 MP4（H.264/AAC）或 WebM（VP8/Opus）。
+- 内置 Whisper Base 为约 7400 万参数的 q8 量化多语言模型（子词/序列级生成），不是为长音频实时流式设计的完美方案：本地 WASM 单线程推理对每段 4–10 秒音频约需 2–6 秒，首段自动语言检测会额外耗时约 2–3 秒；相比云端 API 更慢、准确率更低，大小写标点/专有名词/中文繁体或同音字可能不准；短音频（<1 秒）的自动语言检测可能误判，需手动指定源语言。它不能实时流式转写，也不提供逐词时间戳。需要更高准确率或更快速度时，仍建议使用接入 API（DeepSeek）或外部 ASR。
+- 内置 Whisper 只适用于本扩展打包的 WAV 分片输入（16-bit PCM），单段 ≤8 MB（即 ≤120 秒 16 kHz 单声道）；通常由工作台/VAD 切为 ≤12 秒片段。不处理 DRM 视频或无法采集音轨的页面。
+- Google 字幕翻译只影响**本地视频工作台与网页视频音轨识别**的字幕翻译；语音识别（ASR）由所选「语音识别引擎」完成（默认接入 DeepSeek API，可选内置 Whisper 本地）。Google 翻译扩展本身没有可复用的 ASR。YouTube 双语字幕、网页、PDF、图片、邮件仍使用当前 AI 模型。
 - Google 官方 Cloud Translation API 需要 Google Cloud 项目、启用 API、API Key 与计费/配额；免 Key 网页接口不是 Google 官方开放 API，可能限流、出现验证码或随时变更，且不能保证长期可用。两种 Google 模式都需要能访问 Google 服务的网络环境。官方 Key 仅用于 `translation.googleapis.com`，不用于 ASR。
-- WorkBuddy 接入依赖在本机运行的第三方 OpenAI 兼容桥接程序；扩展不负责安装、保活或自动探测端口，也不支持直接用 WorkBuddy 账号登录；桥接是否支持某个模型、视觉/推理能力及语音识别取决于桥接和账号权益。WorkBuddy 桥接通常不支持 `/v1/tools/asr`，网页视频音轨识别与本地视频工作台需使用 DeepSeek 官方 API（或支持该接口的自定义网关）。
+- WorkBuddy 接入依赖在本机运行的第三方 OpenAI 兼容桥接程序；扩展不负责安装、保活或自动探测端口，也不支持直接用 WorkBuddy 账号登录；桥接是否支持某个模型、视觉/推理能力及语音识别取决于桥接和账号权益。WorkBuddy 桥接通常不支持 `/v1/tools/asr`，使用音轨识别时需将 ASR 引擎设为内置 Whisper，或使用 DeepSeek 官方 API（或支持该接口的自定义网关）。
 - YouTube 实时字幕依赖会话内缓存，首次翻译长视频需逐批请求；页面整页刷新后需重新点击面板。
 - 邮箱站点 DOM 经常改版，若卡片未出现在预期位置可使用通用兜底或右键「翻译选中文本」。
 - 语言跳过判断为轻量启发式（中/日/英/韩），其他语言由模型按提示词原样返回无需翻译的条目。
@@ -264,5 +305,6 @@ node scripts/shots.js
 
 - API Key 与设置仅存于本机浏览器存储；翻译文本、图片、字幕只会发送到你在设置中填写的模型 API 地址（DeepSeek 官方、自定义网关或本机 WorkBuddy 桥接），或你选择的 Google 字幕翻译接口（官方 Cloud Translation 或免 Key 网页接口）。使用 WorkBuddy 本机桥接时，由该桥接程序自行决定是否转发到 WorkBuddy 服务。
 - 选择 Google 官方字幕翻译时，Google Cloud Translation API Key 只保存在本机存储，并仅随字幕翻译请求发送到 `translation.googleapis.com`；选择免 Key 网页接口时，字幕文本会发送到 `translate.googleapis.com` 的网页翻译接口。Google 对这些请求的处理适用 Google 的隐私政策。
-- 开启「视频音轨识别」时，约每 6 秒一段的视频音频会发送到同一模型 API 地址用于转写与翻译；使用本地视频工作台时，视频在浏览器本地解码，只有音频分段会发送到该 API 地址，视频画面与完整文件不会上传；扩展不调用麦克风、不持久保存音频。
+- 选择 **接入 API** 做语音识别时：开启「视频音轨识别」约每 6 秒一段的视频音频会发送到模型 API 地址用于转写（以及翻译）；使用本地视频工作台时，视频在浏览器本地解码，只有音频分段会发送到该 API 地址，视频画面与完整文件不会上传；扩展不调用麦克风、不持久保存音频。
+- 选择 **内置 Whisper（本地）** 做语音识别时：运行时不访问 Hugging Face、CDN 或其他外部网络下载模型/运行时；音频只在浏览器进程内（内容脚本/扩展页面 → Service Worker → 扩展离屏文档）传递并本地推理，**不会发送音频到 DeepSeek、Google 或任何第三方**；只有识别后的文字在翻译阶段按所选翻译引擎发送（例如模型 API 或 Google 翻译）。API Key 不会被内置离屏引擎读取。模型文件与运行时随扩展一并安装，离线可用（字幕翻译是否可离线取决于所选翻译引擎）。
 - 扩展不包含统计、埋点或第三方上报逻辑。

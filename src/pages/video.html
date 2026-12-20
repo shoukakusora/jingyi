@@ -37,8 +37,8 @@
     <div class="empty-card">
       <div class="empty-ico">视</div>
       <h2>把本地视频拖到这里，或点击「选择视频文件」</h2>
-      <p>从本地视频中解码音轨并调用语音识别，自动生成 <strong>双语 SRT / VTT</strong> 字幕；只会上传音频分段用于识别，不上传视频画面。</p>
-      <p class="small">支持浏览器可解码的常见视频（如 MP4 / WebM；MOV / MKV 等取决于浏览器支持）。字幕时间轴按语音停顿估算，视频越长处理时间与 API 用量越高。</p>
+      <p>从本地视频中解码音轨并识别语音，自动生成 <strong>双语 SRT / VTT</strong> 字幕。语音识别可选内置 Whisper（本地离线、不上传音频）或接入 API（仅上传音频分段，不上传视频画面）。</p>
+      <p class="small">支持浏览器可解码的常见视频（如 MP4 / WebM；MOV / MKV 等取决于浏览器支持）。字幕时间轴按语音停顿估算；接入 API 时视频越长 API 用量越高，内置模式则占用本机 CPU 时间。</p>
       <div class="empty-btns">
         <button id="btnEmptyOpen" class="btn primary">选择本地视频</button>
         <span>也可以直接把文件拖入本窗口</span>

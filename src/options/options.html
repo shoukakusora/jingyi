@@ -13,7 +13,7 @@
       <div class="logo">鲸</div>
       <div>
         <h1>鲸译 · 设置</h1>
-        <p>支持 DeepSeek 官方 API、WorkBuddy 本机桥接与 Google 字幕翻译引擎：网页 / PDF / 漫画 / 图片 / 视频音轨字幕 / 本地视频离线字幕 / YouTube 双语字幕 / 邮件翻译</p>
+        <p>支持 DeepSeek / WorkBuddy / Google 字幕翻译与内置 Whisper 离线 ASR：网页 / PDF / 漫画 / 图片 / 视频音轨字幕 / 本地视频离线字幕 / YouTube 双语字幕 / 邮件翻译</p>
       </div>
     </div>
   </header>
@@ -38,7 +38,7 @@
       <div class="field">
         <label for="apiBase">Base URL</label>
         <input id="apiBase" type="text" spellcheck="false" autocomplete="off" placeholder="https://api.deepseek.com">
-        <div class="hint" id="apiBaseHint">DeepSeek 官方地址 <code>https://api.deepseek.com</code> 即可（会自动补全 <code>/v1/chat/completions</code>）；需要 API Key。网页视频与本地视频的音轨识别会复用此地址的 <code>/v1/tools/asr</code> 接口（按音频时长计费）。</div>
+        <div class="hint" id="apiBaseHint">DeepSeek 官方地址 <code>https://api.deepseek.com</code> 即可（会自动补全 <code>/v1/chat/completions</code>）；需要 API Key。网页视频与本地视频的音轨识别在选择「接入 API」时复用此地址的 <code>/v1/tools/asr</code> 接口（按音频时长计费）；也可在下方改用内置 Whisper（本地、无需 Key）。</div>
       </div>
 
       <div class="field">
@@ -106,6 +106,34 @@
       </div>
     </section>
 
+    <section class="card" id="asrCard">
+      <div class="card-head">
+        <h2>语音识别引擎（ASR）</h2>
+        <span class="pill">本地视频 + 网页音轨识别</span>
+      </div>
+
+      <div class="field">
+        <label for="asrEngine">识别引擎</label>
+        <select id="asrEngine">
+          <option value="api">接入 API · DeepSeek /v1/tools/asr（按音频时长计费）</option>
+          <option value="builtin">内置 Whisper Base · 本地离线识别（无需 Key，不耗额度）</option>
+        </select>
+        <div class="hint" id="asrEngineHint"></div>
+      </div>
+
+      <div class="field hidden" id="asrLangField">
+        <label for="asrLangSel">内置 ASR 源语言</label>
+        <select id="asrLangSel"></select>
+        <div class="hint">自动检测会按首个语音片段判断语言并沿用到本次视频/识别会话；若自动判断不准（混合语言、短片段或背景噪声），可手动指定源语言。</div>
+      </div>
+
+      <div class="test-row hidden" id="builtinTestRow">
+        <button id="btnTestBuiltin" class="btn" type="button">测试内置 ASR</button>
+        <span id="builtinTestResult" class="test-result"></span>
+      </div>
+      <div class="hint">内置 Whisper 完全在本机浏览器内运行：运行时、ONNX 模型与 WASM 均已打包在扩展中，不上传音频、不使用 API Key，也不会从网络下载模型。首次使用会加载模型（通常数秒）并占用一定内存；识别速度与准确率取决于设备。字幕翻译仍由下方「视频字幕翻译引擎」完成。</div>
+    </section>
+
     <section class="card" id="subtitleEngineCard">
       <div class="card-head">
         <h2>视频字幕翻译引擎</h2>
@@ -135,7 +163,7 @@
         <button id="btnTestSubtitle" class="btn" type="button">测试字幕翻译</button>
         <span id="subtitleTestResult" class="test-result"></span>
       </div>
-      <div class="hint">作用范围：本地视频工作台与网页视频音轨识别。语音识别（ASR）仍由 DeepSeek 完成；YouTube 双语字幕、网页、PDF、图片、邮件等其他翻译继续使用当前 AI 模型。点击「测试字幕翻译」或「保存设置」后生效。</div>
+      <div class="hint">作用范围：本地视频工作台与网页视频音轨识别。语音识别（ASR）由上方「语音识别引擎」决定（接入 API 或内置 Whisper 本地）；YouTube 双语字幕、网页、PDF、图片、邮件等其他翻译继续使用当前 AI 模型。点击「测试字幕翻译」或「保存设置」后生效。</div>
     </section>
 
     <section class="card">
@@ -198,8 +226,9 @@
         <li><strong>漫画 / 图片翻译</strong>：右键任意图片 →「鲸译：翻译此图片（覆盖显示）」；或打开「图片工作台」上传 / 粘贴 / 输入图片地址，可导出译文图片。</li>
         <li><strong>YouTube 双语字幕</strong>：在 YouTube 视频页打开弹窗 →「打开双语字幕面板」，下载双语 SRT / VTT，或开启视频实时双语覆盖。</li>
         <li><strong>本地视频字幕</strong>：弹窗 →「本地视频」上传视频文件，识别音轨并翻译，可预览双语字幕并导出离线双语 SRT / VTT 或仅译文 SRT。</li>
-        <li><strong>Google 字幕翻译（可选）</strong>：在「视频字幕翻译引擎」中切换。官方 Cloud Translation API 需要 Google Cloud API Key；免 Key 网页接口为零配置实验选项，可能限流或失效。仅作用于本地视频与网页视频音轨识别的字幕翻译，ASR 仍由 DeepSeek 完成。</li>
-        <li><strong>WorkBuddy 接入</strong>：先在本机运行 WorkBuddy 的 OpenAI 兼容桥接（如 <code>workbuddy2api</code>，默认 <code>http://127.0.0.1:8787/v1</code>），再在「API 接入」选择「WorkBuddy 本机桥接」；通常无需 API Key。语音识别（网页无字幕视频与本地视频）仍需 DeepSeek 官方 API。</li>
+        <li><strong>语音识别（ASR）</strong>：在「语音识别引擎」选择「接入 API」（DeepSeek <code>/v1/tools/asr</code>，按音频时长计费、需 API Key）或「内置 Whisper Base」（本地离线，多语言，需加载约 100 MB 模型，不耗额度、不上传音频）。内置模式可配合 WorkBuddy 桥接或无 Key 的 Google 网页字幕翻译工作；可在设置页点击「测试内置 ASR」验证。</li>
+        <li><strong>Google 字幕翻译（可选）</strong>：在「视频字幕翻译引擎」中切换。官方 Cloud Translation API 需要 Google Cloud API Key；免 Key 网页接口为零配置实验选项，可能限流或失效。仅作用于本地视频与网页视频音轨识别的字幕翻译，ASR 由所选语音识别引擎完成。</li>
+        <li><strong>WorkBuddy 接入</strong>：先在本机运行 WorkBuddy 的 OpenAI 兼容桥接（如 <code>workbuddy2api</code>，默认 <code>http://127.0.0.1:8787/v1</code>），再在「API 接入」选择「WorkBuddy 本机桥接」；通常无需 API Key。API 语音识别不支持时，可在「语音识别引擎」改用内置 Whisper。</li>
         <li><strong>邮件翻译</strong>：Gmail / Outlook / QQ 邮箱 / 163 / 126 页面右下角「译邮件」按钮，翻译主题与正文，可随时收起。</li>
       </ul>
     </section>

@@ -4,6 +4,8 @@ importScripts('../shared/defaults.js');
 const DEFAULTS = self.HY_DEFAULTS;
 const langName = self.HY_LANG_NAME;
 const requiresApiKey = self.HY_REQUIRES_API_KEY || ((provider) => String(provider || 'deepseek') !== 'workbuddy');
+const normalizeAsrEngine = self.HY_NORMALIZE_ASR_ENGINE || ((v) => v === 'builtin' ? 'builtin' : 'api');
+const normalizeAsrLang = self.HY_NORMALIZE_ASR_LANG || ((v) => String(v || 'auto'));
 
 /* ============================ 基础工具 ============================ */
 
@@ -900,17 +902,114 @@ function mapAsrError(status, detail) {
   }
 }
 
+const BUILTIN_ASR_TIMEOUT_MS = 180000;
+let asrOffscreenCreating = null;
+
+/** 向运行时（离屏文档）发送消息并带超时；清掉计时器，避免 Node 单测遗留句柄。 */
+function sendRuntimeMessageTimed(payload, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new AppError('BUILTIN_ASR_ERROR', '内置语音识别响应超时，请稍后重试；若模型仍在加载，请稍候再试。', 0));
+    }, timeoutMs);
+    Promise.resolve()
+      .then(() => chrome.runtime.sendMessage(payload))
+      .then((res) => { clearTimeout(timer); resolve(res); }, (err) => { clearTimeout(timer); reject(err); });
+  });
+}
+
+/** 确保内置 ASR 离屏文档已创建，并等待其消息监听就绪（离屏页需先加载 transformers.js 模块）。 */
+async function ensureAsrOffscreen() {
+  if (!chrome.offscreen || typeof chrome.offscreen.createDocument !== 'function') {
+    throw new AppError('BUILTIN_ASR_ERROR', '当前浏览器不支持离屏文档（offscreen），无法运行内置语音识别；请使用 Chrome / Edge 116 或更新版本。', 0);
+  }
+  let hasDoc = false;
+  try {
+    if (typeof chrome.offscreen.hasDocument === 'function') hasDoc = await chrome.offscreen.hasDocument();
+  } catch (e) { hasDoc = false; }
+  if (!hasDoc) {
+    if (!asrOffscreenCreating) {
+      asrOffscreenCreating = chrome.offscreen.createDocument({
+        url: 'src/asr/offscreen.html',
+        reasons: ['WORKERS'],
+        justification: '在本地运行内置 Whisper 语音识别模型（离线推理，不上传音频）'
+      }).catch((err) => {
+        if (!/already exists|single offscreen/i.test(String((err && err.message) || err))) throw err;
+      }).finally(() => { asrOffscreenCreating = null; });
+    }
+    try {
+      await asrOffscreenCreating;
+    } catch (e) {
+      throw new AppError('BUILTIN_ASR_ERROR', '无法启动内置语音识别后台：' + ((e && e.message) || e), 0);
+    }
+  }
+  const deadline = Date.now() + 20000;
+  let lastErr = null;
+  while (Date.now() < deadline) {
+    try {
+      const pong = await sendRuntimeMessageTimed({ type: 'HY_OFFSCREEN_PING' }, 2500);
+      if (pong && pong.ok) return;
+    } catch (e) { lastErr = e; }
+    await sleep(150);
+  }
+  throw new AppError('BUILTIN_ASR_ERROR', '内置语音识别引擎初始化超时或不可用：请确认浏览器支持 WebAssembly 并重新加载扩展后再试。' + (lastErr ? '（' + ((lastErr && lastErr.message) || lastErr) + '）' : ''), 0);
+}
+
+/** 通过离屏文档运行内置 Whisper（本地模型，不联网、不使用 API Key）。 */
+async function handleBuiltinAsr(msg, s) {
+  let bytes;
+  try { bytes = base64ToBytes(msg.audio); } catch (e) { throw new AppError('BAD_INPUT', '音频数据编码无效'); }
+  if (!bytes.byteLength) throw new AppError('BAD_INPUT', '音频内容为空');
+  if (bytes.byteLength > MAX_AUDIO_BYTES) throw new AppError('TOO_LARGE', '音频分段过大（超过 8MB），请缩短音频后重试。', 413);
+  if (bytes.byteLength < 12 || String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== 'RIFF') {
+    throw new AppError('BAD_INPUT', '内置语音识别仅支持 PCM WAV 音频分段。');
+  }
+  const sourceLang = normalizeAsrLang(msg.sourceLang != null ? msg.sourceLang : s.asrLang);
+  await ensureAsrOffscreen();
+  let res;
+  try {
+    res = await sendRuntimeMessageTimed({
+      type: 'HY_OFFSCREEN_ASR',
+      audio: msg.audio,
+      sourceLang,
+      session: msg.session ? String(msg.session) : ''
+    }, BUILTIN_ASR_TIMEOUT_MS);
+  } catch (e) {
+    if (e instanceof AppError) throw e;
+    throw new AppError('BUILTIN_ASR_ERROR', '内置语音识别后台不可用：' + ((e && e.message) || e) + '。请重新加载扩展后重试。', 0);
+  }
+  if (!res) throw new AppError('BUILTIN_ASR_ERROR', '内置语音识别后台无响应，请重试。', 0);
+  if (!res.ok) {
+    const code = res.code || 'BUILTIN_ASR_ERROR';
+    throw new AppError(code, res.error || '内置语音识别失败，请重试。', code === 'BAD_INPUT' ? 400 : 0);
+  }
+  return {
+    ok: true,
+    engine: 'builtin',
+    model: res.model || 'whisper-base',
+    device: res.device || 'wasm',
+    text: String(res.text == null ? '' : res.text).replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim(),
+    language: res.language || '',
+    detected: !!res.detected,
+    durationMs: 0,
+    ms: Number(res.ms) || 0,
+    loadMs: Number(res.loadMs) || 0,
+    audioSeconds: Number(res.audioSeconds) || 0
+  };
+}
+
 /**
- * 调用 DeepSeek 语音识别接口（POST /v1/tools/asr，multipart/form-data）。
- * Web Audio 侧把音频切成 16-bit PCM WAV 小段发送；这里负责鉴权、重试与错误映射。
+ * 语音识别入口：按 asrEngine 分派到内置 Whisper 离屏引擎或 DeepSeek /v1/tools/asr。
+ * 接入 API 时由这里负责鉴权、重试与错误映射；后端只接收 WAV 分段。
  */
 async function handleAsr(msg) {
   const s = await getSettings();
+  const asrEngine = normalizeAsrEngine(msg && msg.engine != null ? msg.engine : s.asrEngine);
+  if (asrEngine === 'builtin') return handleBuiltinAsr(msg, s);
   if (String(s.provider || 'deepseek') === 'workbuddy') {
-    throw new AppError('NOT_FOUND', '当前使用 WorkBuddy 本机桥接，语音识别接口（/v1/tools/asr）暂不支持；请切换到 DeepSeek 官方 API 后再使用视频音轨识别。', 404);
+    throw new AppError('NOT_FOUND', '当前使用 WorkBuddy 本机桥接，API 语音识别接口（/v1/tools/asr）不受支持；请在设置 →「语音识别引擎」中改用内置 Whisper（本地），或切换到 DeepSeek 官方 API 后再使用视频音轨识别。', 404);
   }
   if (!s.apiKey || !String(s.apiKey).trim()) {
-    throw new AppError('NO_API_KEY', '尚未配置 API Key：请打开插件设置，填写对应接入方式的 API Key。');
+    throw new AppError('NO_API_KEY', '尚未配置 API Key：API 语音识别需要 Key；请打开插件设置填写对应 API Key，或在「语音识别引擎」中改用内置 Whisper（本地，无需 Key）。');
   }
   if (!s.apiBase || !String(s.apiBase).trim()) throw new AppError('BAD_CONFIG', '尚未配置 API 地址（Base URL）。');
   let bytes;

@@ -2,9 +2,12 @@
   "manifest_version": 3,
   "name": "鲸译 · DeepSeek V4.1 全能翻译",
   "short_name": "鲸译",
-  "version": "1.4.0",
-  "description": "支持 DeepSeek 官方 API、WorkBuddy 本机桥接与 Google 翻译字幕引擎的翻译插件：网页、PDF、漫画、图片、网页/本地视频音轨与离线字幕、YouTube 字幕下载与电子邮件翻译。",
+  "version": "1.5.0",
+  "description": "支持 DeepSeek / WorkBuddy / Google 字幕翻译与内置 Whisper 离线 ASR：网页、PDF、漫画、图片、视频音轨与离线字幕、YouTube 字幕、邮件翻译。",
   "minimum_chrome_version": "116",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -29,6 +32,7 @@
     "contextMenus",
     "scripting",
     "downloads",
+    "offscreen",
     "activeTab",
     "tabs"
   ],
