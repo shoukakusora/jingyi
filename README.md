@@ -1,6 +1,6 @@
-# 鲸译 · DeepSeek / WorkBuddy / Google 翻译 + 内置 Whisper 离线 ASR（浏览器扩展）
+# 鲸译 · DeepSeek / WorkBuddy / 自定义 OpenAI 兼容 API / Google 翻译 + 内置 Whisper 离线 ASR（浏览器扩展）
 
-基于deepseek生成，支持 **DeepSeek 官方 API**、**WorkBuddy 本机桥接**，可选 **Google 翻译** 作为视频字幕翻译引擎，并内置 **Whisper Base 离线语音识别（ASR）** 的 Chrome / Edge 浏览器扩展（Manifest V3），一个插件覆盖八类翻译场景：
+基于deepseek生成，支持 **DeepSeek 官方 API**、**WorkBuddy 本机桥接**、**自定义 OpenAI 兼容 API 提供商**，可选 **Google 翻译** 作为视频字幕翻译引擎，并内置 **Whisper Base 离线语音识别（ASR）** 的 Chrome / Edge 浏览器扩展（Manifest V3），一个插件覆盖八类翻译场景：
 
 | 能力 | 使用方式 | 说明 |
 | --- | --- | --- |
@@ -19,13 +19,31 @@
 
 ### API 接入方式
 
-设置页的「API 接入」提供三种模式：
+设置页的「API 接入」提供内置的 DeepSeek 官方 API、WorkBuddy 本机桥接，以及可自行增删、切换的**自定义 OpenAI 兼容 API 提供商**：
 
-| 接入方式 | Base URL | API Key | 说明 |
+| 接入方式 | API 地址 / Base URL | API 密钥 | 说明 |
 | --- | --- | --- | --- |
 | **DeepSeek 官方 API** | `https://api.deepseek.com` | 必填 | 默认方式；详见下方 DeepSeek 说明 |
 | **WorkBuddy 本机桥接** | `http://127.0.0.1:8787/v1` | 可留空 | 通过本机 OpenAI 兼容桥接使用已登录的 WorkBuddy 账号；预设模型 `deepseek-v4.1-flash`，地址与模型仍可手动修改；API 语音识别（`/v1/tools/asr`）不支持，可改用内置 Whisper 本地 ASR |
-| **自定义 OpenAI 兼容接口** | 自填 | 可留空（接入 API 做音轨识别时需 Key） | 例如 Ollama `http://localhost:11434/v1`；API Key 留空时不发送 `Authorization`（接入 API 做音轨识别仍需 Key，且网关需支持 `/v1/tools/asr`；内置 Whisper 不需要 Key） |
+| **自定义 OpenAI 兼容 API 提供商** | 自填（Provider ID、显示名称、API 协议、Base URL / API 地址、API 密钥） | 可留空（接入 API 做音轨识别时需 Key） | 可保存多个（例如中转站、自部署服务、Ollama `http://localhost:11434/v1`）；密钥留空时不发送 `Authorization`（接入 API 做音轨识别仍需 Key，且网关需支持 `/v1/tools/asr`；内置 Whisper 不需要 Key） |
+
+#### 自定义模型 API 提供商（Provider ID / 显示名称 / API 协议 / Base URL / API 密钥）
+
+设置页「模型 API」→「API 接入」中点击 **＋ 新建自定义提供商**，或从下拉列表选择已保存的自定义提供商。自定义提供商表单包含：
+
+| 字段 | 说明 |
+| --- | --- |
+| **Provider ID** | **以小写字母开头的标识，在请求中唯一标识该提供商，并用于派生凭据名。** 仅允许小写字母、数字与短横线（正则 `^[a-z][a-z0-9-]*$`），例如 `my-gateway`、`ollama-local`；内置 ID `deepseek`、`workbuddy` 保留，且所有自定义提供商之间必须唯一 |
+| **显示名称** | 用于在「API 接入」下拉框、状态展示中区分提供商，可随时修改，不影响请求标识；必填（例如「我的中转站」） |
+| **API 协议** | 固定为 **OpenAI 兼容协议（OpenAI Chat Completions）**；请求自动补全 `/chat/completions` |
+| **Base URL / API 地址** | 必填，需为 `http://` 或 `https://` 地址，例如 `https://gateway.example.com/v1`、`http://localhost:11434/v1`；可填完整端点 |
+| **API 密钥** | 可留空；填写后按 `Authorization: Bearer <密钥>` 发送，留空则不发送该头。密钥仅保存在本机 `chrome.storage.local` |
+
+- **请求中标识提供商**：后台解析当前 Provider ID 后，在模型（Chat Completions）、`/models` 列表与 ASR `/v1/tools/asr` 请求中携带请求头 `X-Jingyi-Provider-Id: <Provider ID>`；同时按 Provider ID 选择对应的 Base URL 与凭据。切换提供商后，网页、PDF、图片、YouTube、邮件、视频字幕（当前 AI 模型）与语音识别 API 都使用当前提供商的配置。
+- **派生凭据名**：自定义提供商的 API 密钥不会写入 `customProviders` 配置，而是按派生凭据名 `jingyi.credential.<Provider ID>` 单独保存在本机存储中；例如 Provider ID 为 `my-gateway` 时，凭据名为 `jingyi.credential.my-gateway`。修改 Provider ID 会迁移旧凭据名，删除提供商会同时移除其配置与该凭据；其他提供商的凭据互不影响。
+- **多提供商管理**：可保存多个自定义提供商并随时切换；已保存的显示名称、Provider ID、Base URL 与 API 密钥在切换时按各自提供商回填。旧版本 `provider: 'custom'` 的配置会自动回填为 Provider ID 为 `custom` 的自定义提供商，保存后完成迁移；`model`、`temperature`、`batchSize`、视觉模型等仍为全局设置。
+- **API 协议语义**：自定义提供商按标准 OpenAI 兼容 Chat Completions 调用（`model`、`messages`、`stream:false` 等）；新建自定义提供商时默认勾选「兼容模式」（不发送 DeepSeek 特有的 `thinking` 字段），更适合中转站与自部署 OpenAI 兼容服务。可点击「测试连接」「读取模型列表」验证地址、密钥与模型；「测试连接」与「读取模型列表」都会先保存当前表单。
+- **校验**：保存或测试时校验 Provider ID 格式、保留标识与唯一性、显示名称非空、Base URL 为 HTTP(S) 地址、模型 ID 非空；校验失败时在保存按钮旁给出中文错误提示，不会写入配置。
 
 - 扩展**不负责 WorkBuddy 账号登录，也不会自动探测桥接端口**。需要先在本机运行 OpenAI 兼容桥接程序，例如 [workbuddy2api](https://pypi.org/project/workbuddy2api/)（默认监听 `8787`，Base URL 填 `http://127.0.0.1:8787/v1`）或 [workbuddy-bridge](https://github.com/hanhan1223/workbuddy-bridge)（默认端口 `8799`，国内版常见前缀 `/cn/v1`；其余路径按其项目文档填写）。
 - 选择「WorkBuddy 本机桥接」会自动填入 Base URL、预设模型 `deepseek-v4.1-flash`，并勾选「兼容模式」（不发送 `thinking` 字段）；所有字段都可手动修改。
@@ -100,7 +118,7 @@
 
 1. 打开 `edge://extensions`（Edge）或 `chrome://extensions`（Chrome），打开右上角 **开发者模式**。
 2. 点击 **加载已解压的扩展程序**，选择本目录（包含 `manifest.json` 的文件夹）。
-3. 首次安装会自动打开设置页：选择「API 接入」——DeepSeek 官方需填写 **API Key**；WorkBuddy 本机桥接需先启动桥接程序（API Key 可留空）→ 点击 **测试连接** → 显示「✓ 连接成功 · 模型 …」即完成。视频字幕默认使用当前 AI 模型；如要用 DeepSeek API 翻译字幕，在「视频字幕翻译引擎」选择 **DeepSeek API** 即可（直接复用这里最上方填写的 Base URL / API Key / 主模型，不用重复填）；也可选择 Google 官方 API（填 Google Key 后点「测试字幕翻译」）或免 Key 网页接口。
+3. 首次安装会自动打开设置页：选择「API 接入」——DeepSeek 官方需填写 **API Key**；WorkBuddy 本机桥接需先启动桥接程序（API Key 可留空）；使用自定义提供商则点击 **＋ 新建自定义提供商**，填写 **Provider ID、显示名称、API 协议（OpenAI 兼容协议）、Base URL / API 地址、API 密钥** 与模型 ID → 点击 **测试连接** → 显示「✓ 连接成功 · 模型 …」即完成。视频字幕默认使用当前 AI 模型；如要用 DeepSeek API 翻译字幕，在「视频字幕翻译引擎」选择 **DeepSeek API** 即可（直接复用这里最上方填写的 Base URL / API Key / 主模型，不用重复填）；也可选择 Google 官方 API（填 Google Key 后点「测试字幕翻译」）或免 Key 网页接口。
 4. **可选——语音识别改用本地**：设置 →「语音识别引擎（ASR）」→ 选择「内置 Whisper Base」→ 点击 **测试内置 ASR**。启用后视频音轨识别与本地视频工作台不再调用 `/v1/tools/asr`、不需要 API Key（字幕翻译仍按所选的 AI / Google 引擎要求决定，见下文）。
 
 > 更新代码后，在扩展管理页点击本扩展的「重新加载」按钮，并刷新已打开的目标网页（让内容脚本重新注入）。
@@ -200,7 +218,7 @@ src/
   content/mail.js                 邮件 FAB、站点选择器、长文分块、译文卡片、收起
   content/video-asr.js            无字幕视频音轨识别：采集视频音频→WAV 分片→按 ASR 引擎转写→翻译（可走 Google）→原生双语字幕轨
   popup/                          弹窗：状态（含 ASR 与字幕引擎）、页面/PDF/图片/视频音轨/本地视频/YouTube/邮件入口、快速翻译
-  options/                        设置页：API 接入预设、语音识别引擎（接入 API / 内置 Whisper，含源语言与测试）、视频字幕翻译引擎（DeepSeek API / 当前 AI / Google 官方 / Google 网页接口）、模型列表读取、测试、偏好、使用速查
+  options/                        设置页：API 接入（DeepSeek / WorkBuddy / 自定义 OpenAI 兼容提供商：Provider ID、显示名称、API 协议、Base URL / API 地址、API 密钥，多提供商增删切换）、语音识别引擎（接入 API / 内置 Whisper，含源语言与测试）、视频字幕翻译引擎（DeepSeek API / 当前 AI / Google 官方 / Google 网页接口）、模型列表读取、测试、偏好、使用速查
   pages/pdf.*                     PDF 工作台（pdf.js 渲染 + 提取 + 覆盖）
   pages/image.*                   图片/漫画工作台（输入、覆盖、导出 PNG）
   pages/video.*                   本地视频字幕工作台（音频解码、语音分段、ASR/翻译调度、引擎切换与按引擎缓存、双语预览、SRT/VTT 导出）
@@ -216,7 +234,7 @@ docs/builtin-asr.md               内置 Whisper ASR 设计、模型/许可、�
 
 ### 关键设计决策
 - **所有模型调用集中在 Service Worker**：内容脚本与扩展页面只通过消息协议（`HY_TRANSLATE / HY_VISION / HY_ASR / HY_MODELS / HY_DOWNLOAD / HY_YT_TRACKS / HY_YT_FETCH / HY_TEST / HY_OPEN / HY_IMAGE_FETCH`）访问后台，密钥不进入网页上下文。
-- **多 API 接入预设**：`provider` 取 `deepseek / workbuddy / custom`；DeepSeek 官方要求 API Key，WorkBuddy 本机桥接与自定义接入可留空（不发送 `Authorization` 头）。设置页只做手动预设填充与手动「读取模型列表」，不探测本机端口；WorkBuddy 预设默认开启兼容模式并不发送 `thinking`。
+- **多 API 接入与自定义提供商**：`settings.provider` 取 `deepseek / workbuddy / <自定义 Provider ID>`；自定义提供商注册在 `settings.customProviders`（`{ id, name, protocol: 'openai-compatible', baseUrl }`，不含密钥），密钥按派生凭据名 `jingyi.credential.<providerId>` 单独保存在 `chrome.storage.local`。Service Worker 的 `getSettings()` 按当前 Provider ID 解析 Base URL 与凭据，并在 Chat Completions、`/models`、ASR 请求中发送 `X-Jingyi-Provider-Id` 头；兼容旧版 `provider: 'custom'`（无注册表时回退读取顶部 `apiBase` / `apiKey`）。DeepSeek 官方要求 API Key，WorkBuddy 本机桥接与自定义接入可留空（不发送 `Authorization` 头）。设置页只做手动预设填充与手动「读取模型列表」，不探测本机端口；WorkBuddy 预设默认开启兼容模式并不发送 `thinking`，新建自定义提供商也默认开启兼容模式。
 - **批量 + 缓存 + 降级**：文本去重后按 `batchSize`（默认 16 条 / ≤5000 字符）分块，3 路并发；AI 缓存键为 `目标语言|场景|原文`，Google 字幕缓存额外带 `引擎|` 前缀；模型漏条时单条重试，整块 JSON 解析失败则二分/单条降级；401/402/未配置 Key 等致命错误立即中止并给出可读中文提示。
 - **场景化提示词**：`webpage / selection / email / subtitle / pdf / general` 各有场景说明；统一要求输出 `{"items":[{"i":..,"t":".."}]}`，保留 HTML/Markdown/占位符/链接，已是目标语言则原样返回。
 - **无字幕视频音轨识别**：内容脚本在页面内用 `video.captureStream()` + Web Audio 采集当前视频音轨，约每 6 秒编码为 16 kHz 单声道 16-bit PCM WAV 交后台，按 ASR 引擎转写（接入 API 调 DeepSeek `/v1/tools/asr`，或由离屏文档本地运行 Whisper）；转写文本进入现有翻译管线后写入浏览器原生 `TextTrack`，原生字幕在全屏下同样可见。不申请麦克风权限，也不使用 `tabCapture`。
@@ -247,16 +265,16 @@ docs/builtin-asr.md               内置 Whisper ASR 设计、模型/许可、�
 
 ```bash
 # 1) Service Worker 逻辑自测（不联网，Mock fetch/chrome）
-node scripts/test_worker.js        # 184 项断言，全部通过
+node scripts/test_worker.js        # 200 项断言，全部通过
 
 # 2) 真实浏览器端到端测试（Edge headless + 本地 Mock LLM / HTTPS 字幕服务 / 临时 Profile）
-node scripts/e2e.js                # 137 项断言，全部通过
+node scripts/e2e.js                # 156 项断言，全部通过
 
 # 3) 重新生成 README 截图
 node scripts/shots.js
 ```
 
-端到端测试实际覆盖：设置页回填与「测试连接」（含深度思考模式、WorkBuddy 预设自动填充、模型列表读取、无 Key 连接成功与无 Key 弹窗快速翻译）、弹窗状态与快速翻译（含本地视频入口、ASR 与字幕引擎行）、网页整页双语/划词/恢复/动态内容续译、YouTube 缺省与自动字幕轨道读取、双语 SRT 生成与下载文件名、播放器实时双语覆盖、页内图片覆盖层对齐/原文切换/直切漫画模式、邮件主题与正文卡片/收起、PDF 加载→提取 2 段→翻译覆盖→原文切换→缩放、图片工作台网址加载→图片模式→漫画模式→导出 PNG、网页无字幕视频音轨识别（采集合成视频音轨→16 kHz WAV 分片→Mock ASR→Google 官方 API 翻译→原生双语字幕覆盖→停止/重启）、本地视频字幕工作台（浏览器内生成带两段音轨的 WebM→上传→16 kHz 解码→多片段 ASR/DeepSeek 翻译→原生双语字幕轨与片段列表→导出双语 SRT/VTT、仅译文 SRT 并校验内容）、字幕翻译引擎（设置页默认/Google 官方/免 Key 网页接口/**DeepSeek API** 切换与缺 Key 校验、测试字幕翻译、本地视频经各引擎重译且不重复 ASR、Google 官方译文写入导出 SRT、DeepSeek API 复用顶部 API Key/Base URL/主模型并写入字幕、工作台/弹窗引擎显示、网页音轨识别走 Google 官方）、WorkBuddy 模式下本地视频工作台在默认接入 API 时提示语音识别不支持、**内置 Whisper ASR**（设置页默认/切换 UI、内置示例音频真实推理、源语言保存、真实中文自动语言检测、浏览器内生成带英文语音的本地视频→内置识别→WorkBuddy 无 Key 翻译→导出按钮可用→不调用 DeepSeek ASR、网页视频循环语音→弹窗内置状态→实时双语字幕→不调用 DeepSeek ASR）、全部页面与 Service Worker 无未捕获异常。
+端到端测试实际覆盖：设置页回填与「测试连接」（含深度思考模式、**自定义模型 API 提供商**：Provider ID / 显示名称 / OpenAI 兼容协议 / Base URL / API 密钥表单与校验、旧自定义配置迁移、多提供商密钥隔离、保存 / 测试连接 / 读取模型列表 / 弹窗显示、请求头 `X-Jingyi-Provider-Id` 与派生凭据 `jingyi.credential.<id>`、修改 Provider ID 的凭据迁移、删除提供商清理与旧配置恢复、WorkBuddy 预设自动填充、模型列表读取、无 Key 连接成功与无 Key 弹窗快速翻译）、弹窗状态与快速翻译（含本地视频入口、ASR 与字幕引擎行）、网页整页双语/划词/恢复/动态内容续译、YouTube 缺省与自动字幕轨道读取、双语 SRT 生成与下载文件名、播放器实时双语覆盖、页内图片覆盖层对齐/原文切换/直切漫画模式、邮件主题与正文卡片/收起、PDF 加载→提取 2 段→翻译覆盖→原文切换→缩放、图片工作台网址加载→图片模式→漫画模式→导出 PNG、网页无字幕视频音轨识别（采集合成视频音轨→16 kHz WAV 分片→Mock ASR→Google 官方 API 翻译→原生双语字幕覆盖→停止/重启）、本地视频字幕工作台（浏览器内生成带两段音轨的 WebM→上传→16 kHz 解码→多片段 ASR/DeepSeek 翻译→原生双语字幕轨与片段列表→导出双语 SRT/VTT、仅译文 SRT 并校验内容）、字幕翻译引擎（设置页默认/Google 官方/免 Key 网页接口/**DeepSeek API** 切换与缺 Key 校验、测试字幕翻译、本地视频经各引擎重译且不重复 ASR、Google 官方译文写入导出 SRT、DeepSeek API 复用顶部 API Key/Base URL/主模型并写入字幕、工作台/弹窗引擎显示、网页音轨识别走 Google 官方）、WorkBuddy 模式下本地视频工作台在默认接入 API 时提示语音识别不支持、**内置 Whisper ASR**（设置页默认/切换 UI、内置示例音频真实推理、源语言保存、真实中文自动语言检测、浏览器内生成带英文语音的本地视频→内置识别→WorkBuddy 无 Key 翻译→导出按钮可用→不调用 DeepSeek ASR、网页视频循环语音→弹窗内置状态→实时双语字幕→不调用 DeepSeek ASR）、全部页面与 Service Worker 无未捕获异常。
 
 > 环境备注：Edge 149（`msedge.exe`）可加载未打包扩展并跑 CDP 测试；新版品牌 Chrome 已禁用命令行 `--load-extension`，仅支持扩展管理页手动「加载已解压的扩展程序」。测试脚本的下载目录指向临时 Profile，不污染用户下载目录。
 > Google 字幕翻译的自动化测试通过本地 Mock 端点验证；另在 Edge 中通过扩展 Service Worker 实测免 Key 网页接口成功翻译两句英文（约 0.8 秒），并手动探测了 Google 网页接口与官方 API 的错误响应格式；**Google 官方 API 的成功链路需要用户自己的 Google Cloud Key 验证**（可在设置页点击「测试字幕翻译」）。
@@ -266,6 +284,7 @@ node scripts/shots.js
 - **「尚未配置 API Key」**：指模型 API。DeepSeek 官方接入需在设置中填写 Key；WorkBuddy 本机桥接与自定义接入可留空，留空时不会发送 `Authorization`（选择「接入 API」做音轨识别时仍需 Key）。若字幕引擎选择了 Google 官方 API 而未填 Google Cloud Translation API Key，会显示单独的 Google Key 提示。若语音识别选择了「内置 Whisper」，音轨识别本身不需要 API Key。
 - **WorkBuddy 连接失败**：先确认本机桥接已启动（如 `curl http://127.0.0.1:8787/health`），再核对设置里的 Base URL、端口和模型 ID；可用「读取模型列表」确认服务端实际暴露的模型，必要时在桥接启动参数中设置 `--api-key` 并在扩展中填写相同 Key。
 - **WorkBuddy 使用视频音轨识别报错**：WorkBuddy 本机桥接不提供 `/v1/tools/asr`；在设置 →「语音识别引擎（ASR）」改成「内置 Whisper Base」即可用 WorkBuddy 翻译字幕（无 Key 也可），或切回 DeepSeek 官方 API / 支持该接口的自定义网关。
+- **自定义提供商保存失败**：提示 Provider ID 规则时请改为以小写字母开头、仅含小写字母 / 数字 / 短横线（例如 `my-gateway`），且不能使用内置保留的 `deepseek` / `workbuddy` 或已有提供商的 ID；提示 Base URL 时请填写 `http://` 或 `https://` 开头的 API 地址；自定义提供商需填写显示名称与模型 ID。若第三方网关报 400 提及 `thinking`，请保持勾选「兼容模式」或依赖后台自动降级。若在网关端按请求头做路由，请使用 `X-Jingyi-Provider-Id` 的值（即 Provider ID）。
 - **401 / 402**：Key 无效或余额不足；**404**：检查 Base URL 与模型名；**429 / 5xx**：已自动重试，仍失败请稍后重试。
 - **模型输出无法解析**：批量会自动降级单条重试；若仍失败多为网关不兼容，可在设置里改回官方地址。
 - **深度思考模式**：首次响应会明显变慢并消耗更多 token；若仍提示「思考阶段达到输出长度上限」，请关闭深度思考或缩短单次翻译内容后重试。
@@ -300,13 +319,14 @@ node scripts/shots.js
 - 字幕翻译引擎只影响**本地视频工作台与网页视频音轨识别**的字幕翻译；语音识别（ASR）由所选「语音识别引擎」完成（默认接入 DeepSeek API，可选内置 Whisper 本地）。DeepSeek API 字幕引擎直接复用顶部「模型 API」的 Base URL / API Key / 主模型，没有独立 Key 字段；Google 翻译扩展本身没有可复用的 ASR。YouTube 双语字幕、网页、PDF、图片、邮件仍使用当前 AI 模型。
 - Google 官方 Cloud Translation API 需要 Google Cloud 项目、启用 API、API Key 与计费/配额；免 Key 网页接口不是 Google 官方开放 API，可能限流、出现验证码或随时变更，且不能保证长期可用。两种 Google 模式都需要能访问 Google 服务的网络环境。官方 Key 仅用于 `translation.googleapis.com`，不用于 ASR。
 - WorkBuddy 接入依赖在本机运行的第三方 OpenAI 兼容桥接程序；扩展不负责安装、保活或自动探测端口，也不支持直接用 WorkBuddy 账号登录；桥接是否支持某个模型、视觉/推理能力及语音识别取决于桥接和账号权益。WorkBuddy 桥接通常不支持 `/v1/tools/asr`，使用音轨识别时需将 ASR 引擎设为内置 Whisper，或使用 DeepSeek 官方 API（或支持该接口的自定义网关）。
+- 自定义提供商仅支持 **OpenAI 兼容协议（Chat Completions，非流式）**，不提供 Anthropic Messages / Gemini 等其它协议；主模型、视觉模型、温度、批量条数、兼容模式与深度思考设置为全局共享，不按提供商分别保存。自定义提供商的 API 地址、密钥与模型兼容性由用户自行负责；请求会附带 `X-Jingyi-Provider-Id` 请求头，极少数会拒绝未知请求头的网关可能需要在网关侧放行。如果 Provider ID 改名，旧凭据名会被自动迁移并移除，使用旧名的外部引用需自行更新。
 - YouTube 实时字幕依赖会话内缓存，首次翻译长视频需逐批请求；页面整页刷新后需重新点击面板。
 - 邮箱站点 DOM 经常改版，若卡片未出现在预期位置可使用通用兜底或右键「翻译选中文本」。
 - 语言跳过判断为轻量启发式（中/日/英/韩），其他语言由模型按提示词原样返回无需翻译的条目。
 
 ## 七、隐私
 
-- API Key 与设置仅存于本机浏览器存储；翻译文本、图片、字幕只会发送到你在设置中填写的模型 API 地址（DeepSeek 官方、自定义网关或本机 WorkBuddy 桥接），或你选择的 Google 字幕翻译接口（官方 Cloud Translation 或免 Key 网页接口）。使用 WorkBuddy 本机桥接时，由该桥接程序自行决定是否转发到 WorkBuddy 服务。
+- API Key 与设置仅存于本机浏览器存储（自定义提供商的密钥按派生凭据名 `jingyi.credential.<Provider ID>` 单独保存，配置列表 `customProviders` 不含密钥）；翻译文本、图片、字幕只会发送到你在设置中填写的当前模型 API 地址（DeepSeek 官方、自定义提供商或本机 WorkBuddy 桥接），或你选择的 Google 字幕翻译接口（官方 Cloud Translation 或免 Key 网页接口）。使用 WorkBuddy 本机桥接时，由该桥接程序自行决定是否转发到 WorkBuddy 服务。
 - 选择 Google 官方字幕翻译时，Google Cloud Translation API Key 只保存在本机存储，并仅随字幕翻译请求发送到 `translation.googleapis.com`；选择免 Key 网页接口时，字幕文本会发送到 `translate.googleapis.com` 的网页翻译接口。Google 对这些请求的处理适用 Google 的隐私政策。
 - 选择 **接入 API** 做语音识别时：开启「视频音轨识别」约每 6 秒一段的视频音频会发送到模型 API 地址用于转写（以及翻译）；使用本地视频工作台时，视频在浏览器本地解码，只有音频分段会发送到该 API 地址，视频画面与完整文件不会上传；扩展不调用麦克风、不持久保存音频。
 - 选择 **内置 Whisper（本地）** 做语音识别时：运行时不访问 Hugging Face、CDN 或其他外部网络下载模型/运行时；音频只在浏览器进程内（内容脚本/扩展页面 → Service Worker → 扩展离屏文档）传递并本地推理，**不会发送音频到 DeepSeek、Google 或任何第三方**；只有识别后的文字在翻译阶段按所选翻译引擎发送（例如模型 API 或 Google 翻译）。API Key 不会被内置离屏引擎读取。模型文件与运行时随扩展一并安装，离线可用（字幕翻译是否可离线取决于所选翻译引擎）。

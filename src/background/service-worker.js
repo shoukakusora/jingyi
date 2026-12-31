@@ -6,6 +6,11 @@ const langName = self.HY_LANG_NAME;
 const requiresApiKey = self.HY_REQUIRES_API_KEY || ((provider) => String(provider || 'deepseek') !== 'workbuddy');
 const normalizeAsrEngine = self.HY_NORMALIZE_ASR_ENGINE || ((v) => v === 'builtin' ? 'builtin' : 'api');
 const normalizeAsrLang = self.HY_NORMALIZE_ASR_LANG || ((v) => String(v || 'auto'));
+const CUSTOM_PROTOCOL = self.HY_CUSTOM_PROTOCOL || 'openai-compatible';
+const isValidProviderId = self.HY_IS_VALID_PROVIDER_ID || ((v) => /^[a-z][a-z0-9-]*$/.test(String(v || '')));
+const isReservedProviderId = self.HY_IS_RESERVED_PROVIDER_ID || ((v) => v === 'deepseek' || v === 'workbuddy');
+const credentialNameForProvider = self.HY_CREDENTIAL_NAME_FOR_PROVIDER || ((id) => 'jingyi.credential.' + String(id || ''));
+const normalizeCustomProviders = self.HY_NORMALIZE_CUSTOM_PROVIDERS || ((list) => Array.isArray(list) ? list : []);
 
 /* ============================ 基础工具 ============================ */
 
@@ -23,7 +28,54 @@ const clamp = (min, max, v) => Math.min(max, Math.max(min, v));
 
 async function getSettings() {
   const { settings } = await chrome.storage.local.get('settings');
-  return Object.assign({}, DEFAULTS, settings || {});
+  const s = Object.assign({}, DEFAULTS, settings || {});
+  return resolveProviderSettings(s);
+}
+
+/**
+ * 解析当前生效的模型提供商：
+ * - DeepSeek / WorkBuddy 内置提供商沿用顶部的 apiBase / apiKey。
+ * - 自定义提供商以 settings.provider 作为 Provider ID：Base URL 取自
+ *   settings.customProviders 中的注册信息，API Key 从派生凭据名
+ *   jingyi.credential.<providerId> 读取（旧版未保存凭据时回退到顶部 apiKey）。
+ * 解析结果里的 providerId 会随模型请求以 X-Jingyi-Provider-Id 头发送。
+ */
+async function resolveProviderSettings(s) {
+  s.customProviders = normalizeCustomProviders(s.customProviders);
+  const requested = String(s.provider || 'deepseek');
+  if (requested === 'deepseek' || requested === 'workbuddy') {
+    s.provider = requested;
+    s.providerId = requested;
+    s.providerName = requested === 'workbuddy' ? 'WorkBuddy 本机桥接' : 'DeepSeek 官方 API';
+    s.apiProtocol = 'openai-compatible';
+    s.credentialName = '';
+    return s;
+  }
+  const id = isValidProviderId(requested) && !isReservedProviderId(requested) ? requested : 'custom';
+  s.provider = id;
+  s.providerId = id;
+  s.apiProtocol = CUSTOM_PROTOCOL;
+  s.credentialName = credentialNameForProvider(id);
+  const entry = s.customProviders.find((p) => p.id === id);
+  let stored;
+  try {
+    const got = await chrome.storage.local.get(s.credentialName);
+    stored = got ? got[s.credentialName] : undefined;
+  } catch (e) { /* ignore storage read error, fallback to flat key */ }
+  if (entry) {
+    s.providerName = entry.name || id;
+    s.apiBase = entry.baseUrl || s.apiBase;
+  } else {
+    s.providerName = id === 'custom' ? '自定义 OpenAI 兼容接口' : id;
+  }
+  if (typeof stored === 'string') s.apiKey = stored;
+  return s;
+}
+
+function providerIdOfSettings(s) {
+  const p = String((s && s.provider) || 'deepseek');
+  if (p === 'deepseek' || p === 'workbuddy') return p;
+  return String((s && s.providerId) || p || 'deepseek');
 }
 
 function userMessage(err) {
@@ -164,6 +216,7 @@ async function callLLM({ messages, model, maxTokens, temperature, timeoutMs, set
   const useModel = (model || s.model || DEFAULTS.model).trim();
   const thinkingOn = !!(s.thinking && !s.compatMode);
   const workbuddyBridge = String(s.provider || 'deepseek') === 'workbuddy';
+  const requestProviderId = providerIdOfSettings(s);
   const body = {
     model: useModel,
     messages,
@@ -184,7 +237,7 @@ async function callLLM({ messages, model, maxTokens, temperature, timeoutMs, set
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs || 120000);
     try {
-      const headers = { 'Content-Type': 'application/json' };
+      const headers = { 'Content-Type': 'application/json', 'X-Jingyi-Provider-Id': requestProviderId };
       if (key) headers.Authorization = 'Bearer ' + key;
       const res = await fetch(url, {
         method: 'POST',
@@ -1026,6 +1079,7 @@ async function handleAsr(msg) {
 
   const url = normalizeAsrEndpoint(s.apiBase);
   const key = String(s.apiKey).trim();
+  const requestProviderId = providerIdOfSettings(s);
   const retryable = new Set([408, 429, 500, 502, 503, 504]);
   let lastErr = null;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -1036,7 +1090,7 @@ async function handleAsr(msg) {
       form.append('file', new Blob([bytes], { type: 'audio/wav' }), 'audio.wav');
       const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Authorization': 'Bearer ' + key },
+        headers: { 'Authorization': 'Bearer ' + key, 'X-Jingyi-Provider-Id': requestProviderId },
         body: form,
         signal: ctrl.signal
       });
@@ -1085,7 +1139,8 @@ async function handleModels(msg) {
   if (!base) throw new AppError('BAD_CONFIG', '尚未配置 API 地址（Base URL）。');
   const key = String((msg && msg.apiKey != null ? msg.apiKey : s.apiKey) || '').trim();
   const url = normalizeModelsEndpoint(base);
-  const headers = {};
+  const providerId = String((msg && msg.providerId) || providerIdOfSettings(s) || 'deepseek');
+  const headers = { 'X-Jingyi-Provider-Id': providerId };
   if (key) headers.Authorization = 'Bearer ' + key;
   let res;
   try {

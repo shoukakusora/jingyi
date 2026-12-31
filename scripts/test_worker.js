@@ -707,6 +707,120 @@ const WAV_B64 = makeWavBase64();
     'deepseek 引擎仅作用于 subtitle 场景，网页等其他翻译仍走顶部 AI 配置', r);
   Object.assign(store.settings, beforeDeepseek);
 
+  console.log('\n[11d] 自定义模型 API 提供商：Provider ID、派生凭据名与请求标识');
+  const beforeCustomProviderTests = JSON.parse(JSON.stringify(store.settings));
+  const CUSTOM_CRED = 'jingyi.credential.my-gateway';
+  ok(sandbox.HY_IS_VALID_PROVIDER_ID('my-gateway') && sandbox.HY_IS_VALID_PROVIDER_ID('a1') && sandbox.HY_IS_VALID_PROVIDER_ID('custom'),
+    'Provider ID 允许小写字母开头，后接小写字母、数字与短横线', { a: sandbox.HY_IS_VALID_PROVIDER_ID('my-gateway') });
+  ok(!sandbox.HY_IS_VALID_PROVIDER_ID('My-Gateway') && !sandbox.HY_IS_VALID_PROVIDER_ID('1gateway') && !sandbox.HY_IS_VALID_PROVIDER_ID('my_gateway') && !sandbox.HY_IS_VALID_PROVIDER_ID('-gateway'),
+    'Provider ID 拒绝大写开头、数字开头、下划线或短横线开头', 'validation');
+  ok(sandbox.HY_IS_RESERVED_PROVIDER_ID('deepseek') && sandbox.HY_IS_RESERVED_PROVIDER_ID('workbuddy') && !sandbox.HY_IS_RESERVED_PROVIDER_ID('my-gateway'),
+    '内置 Provider ID（deepseek / workbuddy）保留，自定义不可占用');
+  eq(sandbox.HY_CREDENTIAL_NAME_FOR_PROVIDER('my-gateway'), CUSTOM_CRED, '凭据名由 Provider ID 派生：jingyi.credential.<providerId>');
+  eq(sandbox.HY_NORMALIZE_CUSTOM_PROTOCOL('anything'), 'openai-compatible', '自定义提供商 API 协议统一为 OpenAI 兼容协议');
+  const normalizedProviders = sandbox.HY_NORMALIZE_CUSTOM_PROVIDERS([
+    { id: 'my-gateway', name: '我的中转站', protocol: 'openai-compatible', baseUrl: 'https://custom-gateway.test/v1', apiKey: 'should-not-keep' },
+    { id: 'my-gateway', name: '重复项', baseUrl: 'https://dup.test/v1' },
+    { id: 'Bad', name: '非法', baseUrl: 'https://bad.test/v1' },
+    { id: 'deepseek', name: '保留', baseUrl: 'https://reserved.test/v1' },
+    { id: 'no-base', name: '缺少地址' }
+  ]);
+  ok(normalizedProviders.length === 1 && normalizedProviders[0].id === 'my-gateway' && normalizedProviders[0].name === '我的中转站' &&
+    normalizedProviders[0].protocol === 'openai-compatible' && normalizedProviders[0].baseUrl === 'https://custom-gateway.test/v1' && !('apiKey' in normalizedProviders[0]),
+    '自定义提供商注册表去重、过滤保留/非法项，且不保存密钥', normalizedProviders);
+
+  Object.assign(store.settings, {
+    provider: 'my-gateway',
+    customProviders: [{ id: 'my-gateway', name: '我的中转站', protocol: 'openai-compatible', baseUrl: 'https://custom-gateway.test/v1' }],
+    apiBase: 'https://stale-flat.test/v1', apiKey: 'sk-stale-flat', model: 'my-gateway-model', compatMode: true, thinking: false,
+    subtitleEngine: 'ai', temperature: 0.2, batchSize: 16, asrEngine: 'api'
+  });
+  store[CUSTOM_CRED] = 'sk-derived-gateway';
+  let customReq = null;
+  setFetch(async (url, init) => {
+    customReq = { url, init, body: JSON.parse(init.body) };
+    return resp({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '正常' } }] });
+  });
+  let resolved = await sandbox.getSettings();
+  ok(resolved.provider === 'my-gateway' && resolved.providerId === 'my-gateway' && resolved.providerName === '我的中转站' &&
+    resolved.apiProtocol === 'openai-compatible' && resolved.credentialName === CUSTOM_CRED && resolved.apiBase === 'https://custom-gateway.test/v1' && resolved.apiKey === 'sk-derived-gateway',
+    'getSettings 按 Provider ID 解析 Base URL 与派生凭据名中的 API 密钥', resolved);
+  r = await send({ type: 'HY_TEST' });
+  ok(r.ok && r.endpoint === 'https://custom-gateway.test/v1/chat/completions' && r.model === 'my-gateway-model', 'HY_TEST 使用自定义提供商的 Base URL / 模型成功连接', r);
+  ok(!!customReq && customReq.url === 'https://custom-gateway.test/v1/chat/completions' &&
+    customReq.init.headers.Authorization === 'Bearer sk-derived-gateway' && customReq.init.headers['X-Jingyi-Provider-Id'] === 'my-gateway' &&
+    customReq.body.model === 'my-gateway-model' && !('thinking' in customReq.body),
+    '模型请求携带派生凭据的 Authorization 与 X-Jingyi-Provider-Id: my-gateway', customReq && { url: customReq.url, auth: customReq.init.headers.Authorization, pid: customReq.init.headers['X-Jingyi-Provider-Id'] });
+
+  setFetch(async (url, init) => {
+    customReq = { url, init, body: null };
+    const b = JSON.parse(init.body);
+    const items = JSON.parse(b.messages[1].content).items;
+    return resp({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ items: items.map((it) => ({ i: it.i, t: '自定义译:' + it.t })) }) } }] });
+  });
+  r = await send({ type: 'HY_TRANSLATE', texts: ['Custom gateway line'], scene: 'webpage', to: 'zh-CN' });
+  ok(r.ok && r.results[0] === '自定义译:Custom gateway line' && customReq && customReq.url === 'https://custom-gateway.test/v1/chat/completions' &&
+    customReq.init.headers.Authorization === 'Bearer sk-derived-gateway' && customReq.init.headers['X-Jingyi-Provider-Id'] === 'my-gateway',
+    '翻译请求走自定义提供商并携带 Provider ID', r);
+
+  setFetch(async (url, init) => {
+    customReq = { url, init };
+    return resp({ data: [{ id: 'my-gateway-model' }, { id: 'alt-model' }] });
+  });
+  r = await send({ type: 'HY_MODELS', apiBase: 'https://custom-gateway.test/v1', apiKey: 'sk-derived-gateway', providerId: 'my-gateway' });
+  ok(r.ok && r.models.join(',') === 'my-gateway-model,alt-model' && customReq && customReq.url === 'https://custom-gateway.test/v1/models' &&
+    customReq.init.headers.Authorization === 'Bearer sk-derived-gateway' && customReq.init.headers['X-Jingyi-Provider-Id'] === 'my-gateway',
+    'HY_MODELS 读取自定义提供商模型列表并携带 Provider ID', r);
+
+  setFetch(async (url, init) => {
+    customReq = { url, init };
+    return resp({ text: '自定义识别文本', duration_ms: 1200 });
+  });
+  r = await send({ type: 'HY_ASR', audio: WAV_B64, engine: 'api', sourceLang: 'en', session: 'custom-asr' });
+  ok(r.ok && r.text === '自定义识别文本' && customReq && customReq.url === 'https://custom-gateway.test/v1/tools/asr' &&
+    customReq.init.headers.Authorization === 'Bearer sk-derived-gateway' && customReq.init.headers['X-Jingyi-Provider-Id'] === 'my-gateway',
+    'ASR API 请求使用自定义提供商派生凭据并携带 Provider ID', r);
+
+  store[CUSTOM_CRED] = '';
+  Object.assign(store.settings, { compatMode: false, thinking: false });
+  setFetch(async (url, init) => {
+    customReq = { url, init, body: JSON.parse(init.body) };
+    return resp({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '正常' } }] });
+  });
+  r = await send({ type: 'HY_TEST' });
+  ok(r.ok && customReq && customReq.init.headers.Authorization === undefined && customReq.init.headers['X-Jingyi-Provider-Id'] === 'my-gateway' &&
+    customReq.body.thinking && customReq.body.thinking.type === 'disabled',
+    '自定义提供商密钥为空时允许无 Authorization 请求，Provider ID 与 thinking 语义保持正确', customReq && { auth: customReq.init.headers.Authorization, pid: customReq.init.headers['X-Jingyi-Provider-Id'], bodyKeys: Object.keys(customReq.body) });
+
+  delete store[CUSTOM_CRED];
+  Object.assign(store.settings, {
+    provider: 'custom', customProviders: [], apiBase: 'https://legacy-custom.test/v1', apiKey: 'sk-legacy-custom', model: 'legacy-model', compatMode: true, thinking: false
+  });
+  resolved = await sandbox.getSettings();
+  ok(resolved.provider === 'custom' && resolved.providerId === 'custom' && resolved.providerName === '自定义 OpenAI 兼容接口' &&
+    resolved.apiBase === 'https://legacy-custom.test/v1' && resolved.apiKey === 'sk-legacy-custom' && resolved.credentialName === 'jingyi.credential.custom',
+    '旧版自定义配置（无 customProviders）兼容读取顶部 apiBase / apiKey', resolved);
+  setFetch(async (url, init) => {
+    customReq = { url, init, body: JSON.parse(init.body) };
+    return resp({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '正常' } }] });
+  });
+  r = await send({ type: 'HY_TEST' });
+  ok(r.ok && customReq && customReq.init.headers.Authorization === 'Bearer sk-legacy-custom' && customReq.init.headers['X-Jingyi-Provider-Id'] === 'custom',
+    '旧版自定义配置请求携带 Provider ID=custom 与顶部 apiKey', r);
+
+  Object.assign(store.settings, { provider: 'workbuddy', customProviders: [], apiBase: 'https://bridge-b.test/v1', apiKey: '', model: 'deepseek-v4.1-flash', compatMode: true, thinking: false });
+  setFetch(async (url, init) => {
+    customReq = { url, init, body: JSON.parse(init.body) };
+    return resp({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '正常' } }] });
+  });
+  r = await send({ type: 'HY_TEST' });
+  ok(r.ok && customReq && customReq.init.headers.Authorization === undefined && customReq.init.headers['X-Jingyi-Provider-Id'] === 'workbuddy' && !('thinking' in customReq.body),
+    'WorkBuddy 桥接请求携带 Provider ID=workbuddy 且保持无 Key / 兼容模式行为', r);
+
+  store.settings = beforeCustomProviderTests;
+  delete store[CUSTOM_CRED];
+  delete store['jingyi.credential.custom'];
+
   console.log('\n[12] HY_OPEN 打开工作台页面');
   r = await send({ type: 'HY_OPEN', page: 'pdf', url: 'https://example.com/a.pdf' });
   ok(r.ok && r.tabId === 2, '打开 PDF 工作台标签页', r);

@@ -366,6 +366,132 @@ async function main() {
     await opt.evaluate(`document.getElementById('testResult').textContent = ''; document.getElementById('thinking').checked = false; document.getElementById('btnTest').click(); true`);
     await waitFor(() => opt.evaluate(`document.getElementById('testResult').textContent.indexOf('连接成功') >= 0 || document.getElementById('testResult').textContent.indexOf('失败') >= 0`), 12000, 'thinking test reset');
 
+    console.log('\n[E2E 3c] 设置页：自定义模型 API 提供商（Provider ID / 显示名称 / OpenAI 兼容协议 / Base URL / API 地址 / API 密钥）');
+    const cOpt = track(await newPage(extUrl('src/options/options.html')));
+    await waitFor(() => cOpt.evaluate(`document.getElementById('provider') && document.getElementById('provider').value === 'custom' && document.getElementById('apiKey') && document.getElementById('apiKey').value === 'sk-e2e'`), 15000, 'custom provider options ready');
+    const cUi = await cOpt.evaluate(`({
+      providerId: document.getElementById('providerId').value,
+      providerName: document.getElementById('providerName').value,
+      protocol: document.getElementById('apiProtocol').value,
+      protocolText: document.getElementById('apiProtocol').selectedOptions[0].textContent,
+      protocolCount: document.getElementById('apiProtocol').options.length,
+      customVisible: !document.getElementById('customFields').classList.contains('hidden'),
+      pidHint: document.getElementById('providerIdHint').textContent,
+      baseLabel: document.querySelector('label[for="apiBase"]').textContent,
+      keyLabel: document.querySelector('label[for="apiKey"]').textContent,
+      credHint: document.getElementById('credentialHint').textContent,
+      providerOptions: Array.from(document.getElementById('provider').options).map(o => o.value)
+    })`);
+    ok(cUi.customVisible && cUi.providerId === 'custom' && /自定义/.test(cUi.providerName) && cUi.protocol === 'openai-compatible' && /OpenAI 兼容协议/.test(cUi.protocolText) && cUi.protocolCount === 1,
+      '旧版自定义配置回填为自定义提供商，显示 Provider ID / 显示名称 / OpenAI 兼容 API 协议', cUi);
+    ok(/以小写字母开头的标识，在请求中唯一标识该提供商，并用于派生凭据名/.test(cUi.pidHint) && /Base URL/.test(cUi.baseLabel) && /API 地址/.test(cUi.baseLabel) && /API 密钥/.test(cUi.keyLabel) && /jingyi\.credential\.custom/.test(cUi.credHint) && cUi.providerOptions.indexOf('custom') >= 0,
+      '设置页包含 Provider ID 说明、Base URL / API 地址、API 密钥与派生凭据名提示', cUi);
+
+    await cOpt.evaluate(`document.getElementById('btnAddCustom').click(); true`);
+    const cNew = await cOpt.evaluate(`({
+      value: document.getElementById('provider').value, pid: document.getElementById('providerId').value,
+      name: document.getElementById('providerName').value, base: document.getElementById('apiBase').value, key: document.getElementById('apiKey').value,
+      compat: document.getElementById('compatMode').checked, protocol: document.getElementById('apiProtocol').value,
+      visible: !document.getElementById('customFields').classList.contains('hidden'), deleteHidden: document.getElementById('btnDeleteCustom').classList.contains('hidden')
+    })`);
+    ok(cNew.value === '__new__' && cNew.pid === '' && cNew.name === '' && cNew.base === '' && cNew.key === '' && cNew.compat && cNew.protocol === 'openai-compatible' && cNew.visible && cNew.deleteHidden,
+      '「新建自定义提供商」打开空白表单并默认使用 OpenAI 兼容协议 / 兼容模式', cNew);
+
+    await cOpt.evaluate(`document.getElementById('btnSave').click(); true`);
+    await waitFor(() => cOpt.evaluate(`/Provider ID/.test(document.getElementById('saveMsg').textContent)`), 4000, 'custom missing id validation');
+    const cErr1 = await cOpt.evaluate(`document.getElementById('saveMsg').textContent`);
+    ok(/请填写 Provider ID/.test(cErr1), '缺少 Provider ID 时保存被拒绝', cErr1);
+    await cOpt.evaluate(`(() => {
+      document.getElementById('providerId').value = 'Bad_ID';
+      document.getElementById('providerName').value = '我的中转站';
+      document.getElementById('apiBase').value = 'http://127.0.0.1:${PORT}/v1';
+      document.getElementById('apiKey').value = 'sk-custom-gateway';
+      document.getElementById('model').value = 'my-gateway-model';
+      document.getElementById('btnSave').click();
+      return true;
+    })()`);
+    await waitFor(() => cOpt.evaluate(`/Provider ID 需以小写字母开头/.test(document.getElementById('saveMsg').textContent)`), 4000, 'custom invalid id validation');
+    ok(true, '非法 Provider ID（大写 / 下划线）被拒绝并提示规则');
+    await cOpt.evaluate(`(() => { const p = document.getElementById('providerId'); p.value = 'custom'; p.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('btnSave').click(); return true; })()`);
+    await waitFor(() => cOpt.evaluate(`/已有提供商使用了/.test(document.getElementById('saveMsg').textContent)`), 4000, 'custom duplicate id validation');
+    ok(true, '已有提供商使用的 Provider ID 被拒绝（唯一性校验）');
+
+    await cOpt.evaluate(`(() => {
+      const p = document.getElementById('providerId');
+      p.value = 'my-gateway'; p.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('providerName').value = '我的中转站';
+      document.getElementById('apiBase').value = 'http://127.0.0.1:${PORT}/v1';
+      document.getElementById('apiKey').value = 'sk-custom-gateway';
+      document.getElementById('model').value = 'my-gateway-model';
+      document.getElementById('btnSave').click();
+      return true;
+    })()`);
+    await waitFor(() => cOpt.evaluate(`document.getElementById('saveMsg').textContent.indexOf('已保存') >= 0 && document.getElementById('provider').value === 'my-gateway'`), 6000, 'custom save');
+    ok(true, '保存自定义提供商成功并自动切换为当前提供商');
+    const cStored = JSON.parse(await swEval(`chrome.storage.local.get(null).then(o => JSON.stringify({ settings: o.settings, cred: o['jingyi.credential.my-gateway'], legacyCred: o['jingyi.credential.custom'] }))`));
+    const cpEntry = (cStored.settings.customProviders || []).find((p) => p.id === 'my-gateway');
+    ok(cStored.settings.provider === 'my-gateway' && cpEntry && cpEntry.name === '我的中转站' && cpEntry.protocol === 'openai-compatible' && cpEntry.baseUrl === `http://127.0.0.1:${PORT}/v1` && !('apiKey' in cpEntry) && cStored.cred === 'sk-custom-gateway' && cStored.legacyCred === 'sk-e2e',
+      '自定义提供商配置、派生凭据名与旧提供商凭据分别保存', cStored);
+
+    await cOpt.evaluate(`document.getElementById('btnTest').click(); true`);
+    await waitFor(() => cOpt.evaluate(`document.getElementById('testResult').textContent.indexOf('连接成功') >= 0 || document.getElementById('testResult').textContent.indexOf('失败') >= 0`), 12000, 'custom test result');
+    const cTestTxt = await cOpt.evaluate(`document.getElementById('testResult').textContent`);
+    const cReq = llmRequests[llmRequests.length - 1];
+    ok(/连接成功/.test(cTestTxt) && /my-gateway-model/.test(cTestTxt), '自定义提供商测试连接成功', cTestTxt);
+    ok(cReq && cReq.url === '/v1/chat/completions' && cReq.headers.authorization === 'Bearer sk-custom-gateway' && cReq.headers['x-jingyi-provider-id'] === 'my-gateway' && cReq.body.model === 'my-gateway-model' && !('thinking' in cReq.body),
+      '自定义提供商请求携带派生凭据、X-Jingyi-Provider-Id 与 OpenAI 兼容字段', cReq && { url: cReq.url, auth: cReq.headers.authorization, pid: cReq.headers['x-jingyi-provider-id'], model: cReq.body.model, keys: Object.keys(cReq.body) });
+
+    await cOpt.evaluate(`document.getElementById('btnModels').click(); true`);
+    await waitFor(() => cOpt.evaluate(`document.getElementById('modelPick').options.length === 3 && !document.getElementById('modelPick').classList.contains('hidden')`), 8000, 'custom model list');
+    const cModelReq = modelRequests[modelRequests.length - 1];
+    ok(cModelReq && cModelReq.headers.authorization === 'Bearer sk-custom-gateway' && cModelReq.headers['x-jingyi-provider-id'] === 'my-gateway', '「读取模型列表」携带自定义提供商凭据与 Provider ID', cModelReq && cModelReq.headers);
+
+    await cOpt.evaluate(`(() => { const p = document.getElementById('provider'); p.value = 'custom'; p.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    const cSwitch = await cOpt.evaluate(`({ pid: document.getElementById('providerId').value, name: document.getElementById('providerName').value, key: document.getElementById('apiKey').value, base: document.getElementById('apiBase').value })`);
+    ok(cSwitch.pid === 'custom' && /自定义/.test(cSwitch.name) && cSwitch.key === 'sk-e2e' && cSwitch.base === `http://127.0.0.1:${PORT}/v1`, '切换回旧自定义提供商时回填各自的 Base URL 与 API 密钥', cSwitch);
+    await cOpt.evaluate(`(() => { const p = document.getElementById('provider'); p.value = 'my-gateway'; p.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    const cBack = await cOpt.evaluate(`({ pid: document.getElementById('providerId').value, name: document.getElementById('providerName').value, key: document.getElementById('apiKey').value, model: document.getElementById('model').value })`);
+    ok(cBack.pid === 'my-gateway' && cBack.name === '我的中转站' && cBack.key === 'sk-custom-gateway' && cBack.model === 'my-gateway-model', '多个自定义提供商的密钥互不串用，切换时正确回填', cBack);
+
+    await cOpt.evaluate(`(() => { const p = document.getElementById('provider'); p.value = 'workbuddy'; p.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    const cWbIso = await cOpt.evaluate(`({ key: document.getElementById('apiKey').value, base: document.getElementById('apiBase').value, hidden: document.getElementById('customFields').classList.contains('hidden') })`);
+    ok(cWbIso.key === '' && /8787\/v1/.test(cWbIso.base) && cWbIso.hidden, '切换到 WorkBuddy 不会把自定义提供商的密钥带入桥接请求', cWbIso);
+    await cOpt.evaluate(`(() => { const p = document.getElementById('provider'); p.value = 'my-gateway'; p.dispatchEvent(new Event('change', { bubbles: true })); document.getElementById('model').value = 'my-gateway-model'; return true; })()`);
+    const cBackAgain = await cOpt.evaluate(`({ key: document.getElementById('apiKey').value, name: document.getElementById('providerName').value })`);
+    ok(cBackAgain.key === 'sk-custom-gateway' && cBackAgain.name === '我的中转站', '从 WorkBuddy 切回自定义提供商时恢复其显示名称与派生凭据', cBackAgain);
+
+    const cPop = track(await newPage(extUrl('src/popup/popup.html')));
+    await waitFor(() => cPop.evaluate(`document.getElementById('sModel') && document.getElementById('sModel').textContent.indexOf('my-gateway-model') >= 0`), 8000, 'custom popup status');
+    const cPopInfo = await cPop.evaluate(`({ model: document.getElementById('sModel').textContent, warnHidden: document.getElementById('keyWarn').classList.contains('hidden') })`);
+    ok(/我的中转站/.test(cPopInfo.model) && /my-gateway-model/.test(cPopInfo.model) && cPopInfo.warnHidden, '弹窗显示自定义提供商显示名称与模型，并按派生凭据隐藏 Key 警告', cPopInfo);
+
+    await cOpt.send('Page.bringToFront');
+    await cOpt.evaluate(`(() => {
+      const p = document.getElementById('providerId');
+      p.value = 'my-gateway-2'; p.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('providerName').value = '我的中转站 2';
+      document.getElementById('btnSave').click();
+      return true;
+    })()`);
+    await waitFor(() => cOpt.evaluate(`document.getElementById('provider').value === 'my-gateway-2' && document.getElementById('saveMsg').textContent.indexOf('已保存') >= 0`), 6000, 'custom rename save');
+    const cRenamed = JSON.parse(await swEval(`chrome.storage.local.get(null).then(o => JSON.stringify({ settings: o.settings, oldCred: o['jingyi.credential.my-gateway'], newCred: o['jingyi.credential.my-gateway-2'] }))`));
+    ok(cRenamed.settings.provider === 'my-gateway-2' && cRenamed.newCred === 'sk-custom-gateway' && cRenamed.oldCred === undefined && !(cRenamed.settings.customProviders || []).some((p) => p.id === 'my-gateway'),
+      '修改 Provider ID 会迁移派生凭据名并更新请求标识', cRenamed);
+    await cOpt.evaluate(`document.getElementById('testResult').textContent = ''; document.getElementById('btnTest').click(); true`);
+    await waitFor(() => cOpt.evaluate(`document.getElementById('testResult').textContent.indexOf('连接成功') >= 0 || document.getElementById('testResult').textContent.indexOf('失败') >= 0`), 12000, 'renamed custom test result');
+    const cRenamedReq = llmRequests[llmRequests.length - 1];
+    ok(cRenamedReq && cRenamedReq.headers.authorization === 'Bearer sk-custom-gateway' && cRenamedReq.headers['x-jingyi-provider-id'] === 'my-gateway-2',
+      '改名后的自定义提供商使用新的 Provider ID 与迁移后的派生凭据请求', cRenamedReq && cRenamedReq.headers);
+
+    await cOpt.evaluate(`document.getElementById('btnDeleteCustom').click(); true`);
+    await waitFor(() => cOpt.evaluate(`document.getElementById('provider').value === 'deepseek'`), 8000, 'custom delete');
+    const cDeleted = JSON.parse(await swEval(`chrome.storage.local.get(null).then(o => JSON.stringify({ settings: o.settings, newCred: o['jingyi.credential.my-gateway-2'], legacyCred: o['jingyi.credential.custom'] }))`));
+    ok(cDeleted.settings.provider === 'deepseek' && !(cDeleted.settings.customProviders || []).some((p) => p.id === 'my-gateway-2') && cDeleted.newCred === undefined && cDeleted.legacyCred === 'sk-e2e',
+      '删除自定义提供商后移除其配置与派生凭据，其他提供商不受影响', cDeleted);
+
+    // 恢复后续测试依赖的旧版自定义配置
+    await swEval(`chrome.storage.local.remove(['jingyi.credential.my-gateway', 'jingyi.credential.my-gateway-2']).then(() => chrome.storage.local.set({ settings: { provider: 'custom', apiBase: 'http://127.0.0.1:${PORT}/v1', apiKey: 'sk-e2e', model: 'deepseek-flash', visionModel: '', asrEngine: 'api', asrLang: 'auto', subtitleEngine: 'ai', googleApiKey: '', targetLang: 'zh-CN', pageStyle: 'border', inlineImageMode: 'image', thinking: false, compatMode: false, temperature: 0.2, batchSize: 16, customProviders: [] } })).then(() => true)`);
+
     console.log('\n[E2E 4] 弹窗：状态显示与快速翻译');
     const pop = track(await newPage(extUrl('src/popup/popup.html')));
     await waitFor(() => pop.evaluate(`document.getElementById('sModel') && document.getElementById('sModel').textContent.indexOf('deepseek-flash') >= 0`), 8000, 'popup status');

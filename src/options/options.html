@@ -22,32 +22,69 @@
     <section class="card">
       <div class="card-head">
         <h2>模型 API</h2>
-        <span class="pill">OpenAI 兼容格式</span>
+        <span class="pill">OpenAI 兼容协议</span>
       </div>
 
       <div class="field">
-        <label for="provider">API 接入</label>
+        <div class="label-row">
+          <label for="provider">API 接入</label>
+          <button id="btnAddCustom" class="link-inline" type="button">＋ 新建自定义提供商</button>
+        </div>
         <select id="provider">
           <option value="deepseek">DeepSeek 官方 API</option>
           <option value="workbuddy">WorkBuddy 本机桥接（OpenAI 兼容）</option>
-          <option value="custom">自定义 OpenAI 兼容接口</option>
         </select>
         <div class="hint" id="providerHint">DeepSeek 官方 API，需要 API Key。</div>
       </div>
 
+      <div id="customFields" class="custom-box hidden">
+        <div class="grid2">
+          <div class="field">
+            <label for="providerId">Provider ID</label>
+            <input id="providerId" type="text" spellcheck="false" autocomplete="off" placeholder="my-gateway">
+            <div class="hint" id="providerIdHint">以小写字母开头的标识，在请求中唯一标识该提供商，并用于派生凭据名。之后可使用小写字母、数字和短横线（例如 <code>my-gateway</code>）。</div>
+          </div>
+          <div class="field">
+            <label for="providerName">显示名称</label>
+            <input id="providerName" type="text" spellcheck="false" autocomplete="off" placeholder="例如：我的中转站">
+            <div class="hint">用于在「API 接入」下拉框中区分不同提供商，可随时修改；不影响请求标识。</div>
+          </div>
+        </div>
+
+        <div class="grid2">
+          <div class="field">
+            <label for="apiProtocol">API 协议</label>
+            <select id="apiProtocol">
+              <option value="openai-compatible">OpenAI 兼容协议（OpenAI Chat Completions）</option>
+            </select>
+            <div class="hint">自定义模型 API 使用 OpenAI 兼容协议，请求自动补全 <code>/chat/completions</code>。</div>
+          </div>
+          <div class="field">
+            <label>当前编辑</label>
+            <div class="credential-box" id="customEditState">新建自定义提供商</div>
+            <div class="hint">保存设置后，自定义提供商才会出现在「API 接入」下拉列表中。</div>
+          </div>
+        </div>
+      </div>
+
       <div class="field">
-        <label for="apiBase">Base URL</label>
+        <label for="apiBase">Base URL / API 地址</label>
         <input id="apiBase" type="text" spellcheck="false" autocomplete="off" placeholder="https://api.deepseek.com">
         <div class="hint" id="apiBaseHint">DeepSeek 官方地址 <code>https://api.deepseek.com</code> 即可（会自动补全 <code>/v1/chat/completions</code>）；需要 API Key。网页视频与本地视频的音轨识别在选择「接入 API」时复用此地址的 <code>/v1/tools/asr</code> 接口（按音频时长计费）；也可在下方改用内置 Whisper（本地、无需 Key）。</div>
       </div>
 
       <div class="field">
-        <label for="apiKey">API Key</label>
+        <label for="apiKey">API 密钥（API Key）</label>
         <div class="key-row">
           <input id="apiKey" type="password" spellcheck="false" autocomplete="off" placeholder="sk-...">
           <button id="toggleKey" class="btn ghost" type="button">显示</button>
         </div>
         <div class="hint" id="apiKeyHint">在 platform.deepseek.com 创建。仅保存在本机浏览器存储中，不会上传到除模型 API 之外的任何地方。</div>
+        <div class="hint credential-hint hidden" id="credentialHint"></div>
+      </div>
+
+      <div class="custom-actions hidden" id="customActions">
+        <button id="btnDeleteCustom" class="btn danger" type="button">删除该自定义提供商</button>
       </div>
 
       <div class="grid2">

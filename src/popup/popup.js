@@ -118,7 +118,11 @@
         els.keyWarnText.textContent = '尚未配置 API Key：网页翻译与 API 语音识别暂不可用；语音识别可改用内置 Whisper。';
       }
     }
-    const providerLabel = settings.provider === 'workbuddy' ? 'WorkBuddy · ' : '';
+    let providerLabel = settings.provider === 'workbuddy' ? 'WorkBuddy · ' : '';
+    if (settings.provider && settings.provider !== 'deepseek' && settings.provider !== 'workbuddy') {
+      const cp = Array.isArray(settings.customProviders) ? settings.customProviders.find((p) => p && p.id === settings.provider) : null;
+      if (cp && (cp.name || cp.id)) providerLabel = (cp.name || cp.id) + ' · ';
+    }
     els.sModel.textContent = providerLabel + (settings.model || DEFAULTS.model) + (settings.compatMode ? ' · 兼容模式' : (settings.thinking ? ' · 深度思考' : ''));
     const asrEngine = normalizeAsrEngine(settings.asrEngine);
     if (els.sAsr) els.sAsr.textContent = asrEngine === 'builtin' ? '内置 Whisper（本地）' : 'API 接入（/v1/tools/asr）';
@@ -183,8 +187,15 @@
 
   /* ---------- 加载 ---------- */
   async function load() {
-    const { settings: saved } = await chrome.storage.local.get('settings');
+    const all = await chrome.storage.local.get(null);
+    const saved = all && all.settings;
     settings = Object.assign({}, DEFAULTS, saved || {});
+    if (settings.provider && settings.provider !== 'deepseek' && settings.provider !== 'workbuddy') {
+      const credentialName = self.HY_CREDENTIAL_NAME_FOR_PROVIDER ? self.HY_CREDENTIAL_NAME_FOR_PROVIDER(settings.provider) : ('jingyi.credential.' + settings.provider);
+      if (all && typeof all[credentialName] === 'string') settings.apiKey = all[credentialName];
+      const cp = Array.isArray(settings.customProviders) ? settings.customProviders.find((p) => p && p.id === settings.provider) : null;
+      if (cp && cp.baseUrl) settings.apiBase = cp.baseUrl;
+    }
     renderSettings();
 
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
